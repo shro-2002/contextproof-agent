@@ -8,6 +8,7 @@ from typing import TypeVar
 
 from pydantic import BaseModel
 
+from contextproof_agent.config import DEFAULT_MAX_ATTEMPTS_PER_JOB_KEY
 from contextproof_agent.domain.errors import InvalidTransition
 from contextproof_agent.domain.models import FrozenModel, Trigger
 from contextproof_agent.runtime.state_machine import (
@@ -78,15 +79,21 @@ def _require(conn: sqlite3.Connection, job_id: str, to_state: str) -> Job:
     raise InvalidTransition(None, to_state, f"unknown job {job_id}")
 
 
-def _insert_attempt(conn: sqlite3.Connection, trigger: Trigger, now: str) -> tuple[str, bool]:
-    """New job, or the existing one unless the latest attempt FAILED or HALTED."""
-    key = trigger_job_key(trigger)
-    latest = conn.execute(
+def _latest_attempt(conn: sqlite3.Connection, key: str) -> sqlite3.Row | None:
+    query = (
         "SELECT job_id, state, attempt_no FROM jobs WHERE job_key = ?"
-        " ORDER BY attempt_no DESC LIMIT 1",
-        (key,),
-    ).fetchone()
-    if latest and latest["state"] not in RERUNNABLE:
+        " ORDER BY attempt_no DESC LIMIT 1"
+    )
+    return conn.execute(query, (key,)).fetchone()
+
+
+def _insert_attempt(
+    conn: sqlite3.Connection, trigger: Trigger, now: str, max_attempts: int
+) -> tuple[str, bool]:
+    """A new job unless the latest attempt is live, finished, or the limit is reached."""
+    key = trigger_job_key(trigger)
+    latest = _latest_attempt(conn, key)
+    if latest and (latest["state"] not in RERUNNABLE or latest["attempt_no"] >= max_attempts):
         return latest["job_id"], False
     job_id = new_job_id()
     conn.execute(
@@ -96,6 +103,20 @@ def _insert_attempt(conn: sqlite3.Connection, trigger: Trigger, now: str) -> tup
          trigger.pr_number, trigger.model_dump_json(), RunState.QUEUED, now, now),
     )  # fmt: skip
     return job_id, True
+
+
+def _check_rerun(conn: sqlite3.Connection, job: Job, max_attempts: int) -> None:
+    """Only the latest attempt of a job key can be rerun, within the attempt limit."""
+    latest = _latest_attempt(conn, job.job_key)
+    if latest["job_id"] != job.job_id:
+        detail = f"not the latest attempt; latest is {latest['job_id']}"
+    elif job.state not in RERUNNABLE:
+        detail = "only FAILED or HALTED"
+    elif job.attempt_no >= max_attempts:
+        detail = f"attempt limit {max_attempts} reached"
+    else:
+        return
+    raise InvalidTransition(job.state, RunState.QUEUED, detail)
 
 
 def _check_resume(job: Job, to_state: str) -> None:
@@ -133,21 +154,24 @@ def _move(conn: sqlite3.Connection, job: Job, to_state: str, reason: str | None,
 
 
 class JobStore:
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, max_attempts: int = DEFAULT_MAX_ATTEMPTS_PER_JOB_KEY) -> None:
         self.db = db
+        self.max_attempts = max_attempts
 
     async def get(self, job_id: str) -> Job | None:
         return await self.db.read(lambda conn: _find(conn, job_id))
 
     async def create_or_get(self, trigger: Trigger) -> tuple[str, bool]:
-        return await self.db.write(lambda conn: _insert_attempt(conn, trigger, self.db.now()))
+        """`(id, False)` with a FAILED or HALTED job means the attempt limit absorbed it."""
+        return await self.db.write(
+            lambda conn: _insert_attempt(conn, trigger, self.db.now(), self.max_attempts)
+        )
 
     async def create_next_attempt(self, run_id: str) -> str:
         def op(conn: sqlite3.Connection) -> str:
             job = _require(conn, run_id, RunState.QUEUED)
-            if job.state not in RERUNNABLE:
-                raise InvalidTransition(job.state, RunState.QUEUED, "only FAILED or HALTED")
-            return _insert_attempt(conn, job.trigger, self.db.now())[0]
+            _check_rerun(conn, job, self.max_attempts)
+            return _insert_attempt(conn, job.trigger, self.db.now(), self.max_attempts)[0]
 
         return await self.db.write(op)
 

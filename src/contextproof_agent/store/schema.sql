@@ -8,7 +8,9 @@ CREATE TABLE deliveries (
   received_at   TEXT NOT NULL,
   payload_json  TEXT NOT NULL,
   outcome       TEXT NOT NULL CHECK (outcome IN ('enqueued','duplicate','ignored','rejected')),
-  job_id        TEXT REFERENCES jobs(job_id)
+  job_id        TEXT REFERENCES jobs(job_id),
+  received_count   INTEGER NOT NULL DEFAULT 1,
+  last_received_at TEXT
 );
 
 CREATE TABLE jobs (
@@ -53,7 +55,7 @@ CREATE TABLE model_calls (
   input_tokens  INTEGER NOT NULL DEFAULT 0,
   output_tokens INTEGER NOT NULL DEFAULT 0,
   cost_usd      REAL NOT NULL DEFAULT 0,
-  outcome       TEXT NOT NULL CHECK (outcome IN ('ok','retryable_error','permanent_error','refusal','truncated','schema_error','replay_miss','budget_exceeded','cancelled')),
+  outcome       TEXT NOT NULL CHECK (outcome IN ('reserved','ok','retryable_error','permanent_error','refusal','truncated','schema_error','replay_miss','budget_exceeded','price_unknown','cancelled')),
   started_at    TEXT NOT NULL,
   finished_at   TEXT
 );

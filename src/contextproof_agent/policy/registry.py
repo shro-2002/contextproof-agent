@@ -16,5 +16,15 @@ def mark_entries(entries: Sequence[Entry], rules: Sequence[PolicyRule]) -> list[
     return list(entries)
 
 
-def dangling_rules(rules: Sequence[PolicyRule], default_tip_entries: Sequence[Entry]) -> list[str]:
+def dangling_rules(
+    rules: Sequence[PolicyRule],
+    default_tip_entries: Sequence[Entry],
+    *,
+    incomplete_files: frozenset[str] = frozenset(),
+) -> list[str]:
     return []
+
+
+def incomplete_rules(rules: Sequence[PolicyRule], incomplete_files: frozenset[str]) -> list[str]:
+    """Rules whose file could not be read in full (LLD section 2.2)."""
+    return [rule.id for rule in rules if rule.file in incomplete_files]

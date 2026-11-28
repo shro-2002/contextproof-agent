@@ -77,7 +77,8 @@ async def test_create_next_attempt_for_halted(jobs):
 
     assert (job.state, job.attempt_no) == ("QUEUED", 2)
     assert job.job_key == (await jobs.get(first)).job_key
-    assert await jobs.create_next_attempt(first) == second, "live attempt must be reused"
+    with pytest.raises(InvalidTransition, match=second):
+        await jobs.create_next_attempt(first)
 
 
 async def test_rerun_rejects_done_run(jobs):
@@ -234,3 +235,55 @@ async def test_jobs_state_check_constraint(jobs, db):
         await db.write(
             lambda c: c.execute("UPDATE jobs SET state = 'LOST' WHERE job_id = ?", (job_id,))
         )
+
+
+async def fail(jobs, job_id):
+    await jobs.transition(job_id, "FAILED")
+    return job_id
+
+
+async def test_rerun_only_latest_attempt(jobs):
+    first = await fail(jobs, (await jobs.create_or_get(make_trigger()))[0])
+    second = await fail(jobs, await jobs.create_next_attempt(first))
+
+    with pytest.raises(InvalidTransition, match=second):
+        await jobs.create_next_attempt(first)
+    assert len(await jobs.non_terminal()) == 0
+    assert (await jobs.get(await jobs.create_next_attempt(second))).attempt_no == 3
+
+
+async def test_redelivery_attempt_limit(db):
+    jobs = JobStore(db, max_attempts=2)
+    first = await fail(jobs, (await jobs.create_or_get(make_trigger()))[0])
+    second, created = await jobs.create_or_get(make_trigger(delivery_id="again"))
+    assert created and second != first
+    await fail(jobs, second)
+
+    assert await jobs.create_or_get(make_trigger(delivery_id="third")) == (second, False)
+
+
+async def test_rerun_attempt_limit(db):
+    jobs = JobStore(db, max_attempts=1)
+    only = await fail(jobs, (await jobs.create_or_get(make_trigger()))[0])
+
+    with pytest.raises(InvalidTransition, match="attempt limit"):
+        await jobs.create_next_attempt(only)
+
+
+async def test_default_attempt_limit_is_five(jobs):
+    job_id, _ = await jobs.create_or_get(make_trigger())
+    for _ in range(4):
+        job_id = await jobs.create_next_attempt(await fail(jobs, job_id))
+    await fail(jobs, job_id)
+
+    assert (await jobs.get(job_id)).attempt_no == 5
+    assert await jobs.create_or_get(make_trigger()) == (job_id, False)
+
+
+async def test_concurrent_redeliveries_cannot_pass_the_limit(db):
+    jobs = JobStore(db, max_attempts=2)
+    await fail(jobs, (await jobs.create_or_get(make_trigger()))[0])
+    results = await asyncio.gather(*(jobs.create_or_get(make_trigger()) for _ in range(20)))
+
+    assert sum(created for _, created in results) == 1
+    assert len({job_id for job_id, _ in results}) == 1

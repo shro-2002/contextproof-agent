@@ -79,6 +79,6 @@ def build_runtime(
 
     worker = Worker(db, STAGES, killswitch, db.now, context_for)
     return Runtime(
-        settings, db, JobStore(db), actions, control, audit, inflight, killswitch, gateway,
+        settings, db, JobStore(db, settings.max_attempts_per_job_key), actions, control, audit, inflight, killswitch, gateway,
         forge, worker,
     )  # fmt: skip

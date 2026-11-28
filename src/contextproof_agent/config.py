@@ -1,12 +1,13 @@
 """Settings (LOW_LEVEL_DESIGN section 13). Frozen after S0."""
 
+import json
 import logging
 import os
 import re
 import secrets
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
@@ -35,6 +36,8 @@ ENV_PREFIXED = (
     "egress_extra_hosts",
     "action_grace_ms",
     "record_replay",
+    "max_attempts_per_job_key",
+    "extra_model_prices",
 )
 ENV_VARS = {name: f"CPA_{name.upper()}" for name in ENV_PREFIXED} | {
     "anthropic_api_key": "ANTHROPIC_API_KEY",
@@ -50,6 +53,9 @@ LOCAL_SECRET_PATH = Path("var/local-secret")
 LOCAL_DEMO_REPO = "local/demo-repo"
 ANTHROPIC_HOST = "api.anthropic.com"
 HOSTNAME_PATTERN = re.compile(r"^[A-Za-z0-9.-]+$")
+DEFAULT_MAX_ATTEMPTS_PER_JOB_KEY = 5
+ModelId = Annotated[str, Field(min_length=1)]
+Price = Annotated[float, Field(gt=0, strict=True, allow_inf_nan=False)]  # USD per million tokens
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 logger = logging.getLogger(__name__)
@@ -81,6 +87,8 @@ class Settings(BaseModel):
     egress_extra_hosts: tuple[str, ...] = ()
     action_grace_ms: int = Field(1500, ge=0, le=30_000)
     record_replay: bool = False
+    max_attempts_per_job_key: int = Field(DEFAULT_MAX_ATTEMPTS_PER_JOB_KEY, ge=1, le=20)
+    extra_model_prices: dict[ModelId, tuple[Price, Price]] = Field(default_factory=dict)
 
     def secret_values(self) -> tuple[str, ...]:
         """Loaded secret values, for redaction and outbound scanning."""
@@ -107,7 +115,16 @@ def _parse(env: Mapping[str, str]) -> dict[str, object]:
         if field in values:
             items = str(values[field]).split(",")
             values[field] = tuple(item.strip() for item in items if item.strip())
+    if "extra_model_prices" in values:
+        values["extra_model_prices"] = _parse_json(str(values["extra_model_prices"]))
     return values
+
+
+def _parse_json(text: str) -> object:
+    try:
+        return json.loads(text)
+    except ValueError as err:
+        raise ConfigError("CPA_EXTRA_MODEL_PRICES", "not valid JSON") from err
 
 
 def _local_webhook_secret() -> str:

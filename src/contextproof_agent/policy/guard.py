@@ -12,5 +12,6 @@ def guard_findings(
     *,
     base_texts: Mapping[str, str],
     head_texts: Mapping[str, str],
+    incomplete_files: frozenset[str] = frozenset(),
 ) -> list[GuardFinding]:
     return []

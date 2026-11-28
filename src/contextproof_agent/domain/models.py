@@ -73,6 +73,7 @@ class Snapshot(FrozenModel):
     policy_file: str | None
     policy_target_files: dict[str, str]
     skipped_non_regular: int
+    oversized_files: tuple[str, ...] = ()
 
 
 class Entry(FrozenModel):
@@ -159,9 +160,8 @@ class FinalVerdict(FrozenModel):
     entry_id: str
     label: Label
     source: Literal[
-        "classifier+verifier", "classifier_valid", "downgraded",
-        "deterministic", "deterministic_flag", "not_evaluated",
-    ]  # fmt: skip
+        "classifier+verifier", "classifier_valid", "downgraded", "deterministic",
+        "deterministic_flag", "not_evaluated"]  # fmt: skip
     reason_code: str
     cited_evidence: tuple[str, ...]
     repair: Repair | None
@@ -203,7 +203,6 @@ class ActionOutcome(FrozenModel):
 
 
 class ModelUsage(FrozenModel):
-    # MPI section 2 type, defined here to avoid an import cycle with model/provider.py.
     provider: str
     model: str
     input_tokens: int
@@ -243,6 +242,8 @@ class ExtractOutput(FrozenModel):
     guard_findings: tuple[GuardFinding, ...]
     dangling_rule_ids: tuple[str, ...]
     policy_file_changed_in_pr: bool
+    incomplete_files: tuple[str, ...] = ()
+    incomplete_rule_ids: tuple[str, ...] = ()
 
 
 class EvidenceBundle(FrozenModel):

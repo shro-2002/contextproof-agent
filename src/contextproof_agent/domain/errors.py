@@ -87,6 +87,16 @@ class BudgetExceeded(ModelError):
     code = "BUDGET_EXCEEDED"
 
 
+class ModelPriceUnknown(BudgetExceeded):
+    """Raised before dispatch: a model without a price is never called."""
+
+    code = "MODEL_PRICE_UNKNOWN"
+
+    def __init__(self, model: str) -> None:
+        super().__init__(f"model price unknown: {model}", model=model, scope="price")
+        self.model = model
+
+
 class PolicyViolation(ContextProofError):
     code = "POLICY_VIOLATION"
 
