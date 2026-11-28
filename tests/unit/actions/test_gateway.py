@@ -45,27 +45,10 @@ STALE_LINE = 3
 GITHUB_TOKEN = "ghp_" + "a" * 36
 
 
-class StoringForge(FakeForge):
-    """FakeForge that also serves a created commit's files, as a real forge does."""
-
-    async def _send(self, method: str, args: dict, apply) -> None:
-        def apply_and_store() -> None:
-            apply()
-            if method == "create_repair_branch":
-                self._store_commit(args)
-
-        await super()._send(method, args, apply_and_store)
-
-    def _store_commit(self, args: dict) -> None:
-        sha, base = self.refs[args["branch"]], args["base_sha"]
-        kept = {path: text for (ref, path), text in self.files.items() if ref == base}
-        self.files |= {(sha, path): text for path, text in (kept | args["files"]).items()}
-
-
 @dataclass
 class Rig:
     runtime: Runtime
-    forge: StoringForge
+    forge: FakeForge
     trigger: Trigger
     run_id: str
 
@@ -96,7 +79,7 @@ async def rig(tmp_path, *, trigger=None, grace_ms=0, files=None, snapshotted=Tru
     trigger = trigger or make_trigger()
     files = files or {"AGENTS.md": AGENTS}
     snapshot = make_snapshot(trigger).model_copy(update={"instruction_files_head": files})
-    forge = StoringForge(snapshot, files={(trigger.head_sha, p): t for p, t in files.items()})
+    forge = FakeForge(snapshot, files={(trigger.head_sha, p): t for p, t in files.items()})
     values = {
         "GITHUB_WEBHOOK_SECRET": SECRET,
         "CPA_DB_PATH": str(tmp_path / "gateway.db"),

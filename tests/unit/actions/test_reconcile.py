@@ -5,17 +5,21 @@ import asyncio
 import pytest
 
 from contextproof_agent.domain.errors import (
+    BranchTampered,
     ForgeRetryableError,
     KillSwitchEngaged,
     PolicyViolation,
     ShutdownCancelled,
 )
+from contextproof_agent.domain.models import ChangedFile
+from contextproof_agent.pipeline import act
 from tests.unit.actions.test_gateway import (
     AGENTS,
     ALL_ACTIONS,
     DEADLINE_S,
     REPAIRED,
     Rig,
+    acting_context,
     branch_proposal,
     comment_proposal,
     planned,
@@ -25,6 +29,7 @@ from tests.unit.actions.test_gateway import (
 )
 
 LARGE_BODY_CHARS = 70_000
+SHORT_TIMEOUT_S = 0.05
 READS = ("get_ref_sha", "find_open_pr_by_head", "find_comment_by_marker", "get_status")
 
 
@@ -271,29 +276,108 @@ async def test_reconcile_reads_bypass_admission_gate(tmp_path):
     assert sends(r, status_proposal()) == 1
 
 
-def other_parent(r: Rig, sha: str) -> None:
-    r.forge.commits[sha] = (("e" * 40,), "tree")
+def changed(path: str, status: str = "modified", previous: str | None = None) -> ChangedFile:
+    return ChangedFile(path=path, status=status, previous_path=previous)
 
 
-def other_content(r: Rig, sha: str) -> None:
-    r.forge.files[(sha, "AGENTS.md")] = AGENTS
+def compared(r: Rig, sha: str, *changes: ChangedFile, truncated: bool = False) -> None:
+    r.forge.comparisons[(r.trigger.head_sha, sha)] = (changes, truncated)
 
 
-def extra_path(r: Rig, sha: str) -> None:
-    r.forge.files[(sha, ".github/workflows/evil.yml")] = "on: push\n"
+def failing(r: Rig, read: str) -> None:
+    async def fail(*args):
+        raise ForgeRetryableError("down", status=503)
+
+    setattr(r.forge, read, fail)
 
 
-@pytest.mark.parametrize("change", [other_parent, other_content, extra_path])
-async def test_unexpected_commit_is_a_branch_conflict(tmp_path, change):
+def hanging_compare(r: Rig, sha: str) -> None:
+    """A read that outlives the reconciliation time limit."""
+    real = r.runtime.inflight.run_reconcile
+
+    async def hang(*args):
+        await asyncio.Event().wait()
+
+    r.forge.compare_paths = hang
+    r.runtime.inflight.run_reconcile = lambda coro: real(coro, timeout_s=SHORT_TIMEOUT_S)
+
+
+CONFLICTS = {
+    "a-second-parent": lambda r, sha: r.forge.commits.update(
+        {sha: ((r.trigger.head_sha, "e" * 40), "tree")}
+    ),
+    "b-other-parent": lambda r, sha: r.forge.commits.update({sha: (("e" * 40,), "tree")}),
+    "c-extra-path": lambda r, sha: compared(r, sha, changed("AGENTS.md"), changed("run.sh")),
+    "d-path-missing": lambda r, sha: compared(r, sha),
+    "e-one-byte": lambda r, sha: r.forge.files.update({(sha, "AGENTS.md"): REPAIRED + " "}),
+    "f-rename": lambda r, sha: compared(r, sha, changed("AGENTS.md", "renamed", "OLD.md")),
+    "f-added": lambda r, sha: compared(r, sha, changed("AGENTS.md", "added")),
+    "g-truncated": lambda r, sha: compared(r, sha, changed("AGENTS.md"), truncated=True),
+    "h-commit-read": lambda r, sha: failing(r, "get_commit"),
+    "h-compare-read": lambda r, sha: failing(r, "compare_paths"),
+    "h-file-read": lambda r, sha: failing(r, "read_file"),
+    "h-file-absent": lambda r, sha: r.forge.files.pop((sha, "AGENTS.md")),
+    "h-timeout": hanging_compare,
+}
+
+
+async def test_reconcile_branch_accepts_exact_planned_commit(tmp_path):
+    two = {"AGENTS.md": REPAIRED, "docs/CLAUDE.md": REPAIRED}
+    action = branch_proposal(files=two)
+    head = {"AGENTS.md": AGENTS, "docs/CLAUDE.md": AGENTS}
+    async with rig(tmp_path, files=head) as r:
+        await crash(r, action, applied=True)
+        sha = r.forge.refs[planned(r.trigger)]
+        outcome = await r.execute(action)
+        row = await r.row(action)
+        pull = await r.execute(pull_proposal())
+
+    assert (outcome.status, outcome.forge_ref) == ("executed", sha)
+    assert (row.status, row.forge_ref) == ("executed", sha)
+    assert pull.status == "executed"
+    assert sends(r, action) == 1
+
+
+@pytest.mark.parametrize("tamper", CONFLICTS.values(), ids=CONFLICTS.keys())
+async def test_reconcile_branch_conflict_cases(tmp_path, tamper):
+    """AC17 (a)-(h): anything but the exact planned commit fails closed."""
     async with rig(tmp_path) as r:
         await crash(r, branch_proposal(), applied=True)
-        change(r, r.forge.refs[planned(r.trigger)])
-        outcome = await r.execute(branch_proposal())
-        repeated = await r.execute(branch_proposal())
+        sha = r.forge.refs[planned(r.trigger)]
+        tamper(r, sha)
+        with pytest.raises(BranchTampered):
+            await act.run(acting_context(r, branch_proposal(), pull_proposal()))
+        row = await r.row(branch_proposal())
+        pull = await r.execute(pull_proposal())
 
-    assert (outcome.status, outcome.detail) == ("failed", "BRANCH_CONFLICT")
-    assert repeated.detail == "BRANCH_CONFLICT"
-    assert sends(r, branch_proposal()) == 1, "no overwrite"
+    assert (row.status, row.detail) == ("failed", "BRANCH_CONFLICT")
+    assert (pull.status, pull.detail) == ("blocked_policy", "NO_REPAIR_BRANCH")
+    assert r.forge.prs == {}
+    assert r.forge.refs[planned(r.trigger)] == sha, "no overwrite"
+    assert sends(r, branch_proposal()) == 1
+
+
+async def test_failed_ref_read_leaves_the_branch_unknown(tmp_path):
+    """Until the ref is known to exist, a failed read decides nothing."""
+    async with rig(tmp_path) as r:
+        await crash(r, branch_proposal(), applied=True)
+        failing(r, "get_ref_sha")
+        outcome = await r.execute(branch_proposal())
+
+    assert outcome.status == "cancel_outcome_unknown"
+    assert sends(r, branch_proposal()) == 1
+
+
+async def test_kill_after_send_with_a_conflicting_commit(tmp_path):
+    async with rig(tmp_path) as r:
+        call = await in_flight(r, branch_proposal(), applied=True)
+        compared(r, r.forge.refs[planned(r.trigger)], changed("run.sh"))
+        await r.runtime.killswitch.engage("stop", "operator")
+        with pytest.raises(KillSwitchEngaged):
+            await asyncio.wait_for(call, DEADLINE_S)
+        row = await r.row(branch_proposal())
+
+    assert (row.status, row.detail) == ("failed", "BRANCH_CONFLICT")
 
 
 @pytest.mark.parametrize(
