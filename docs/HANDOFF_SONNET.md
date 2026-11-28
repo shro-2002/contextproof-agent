@@ -1,52 +1,76 @@
-# Handoff: implementation (Claude Sonnet 5.5)
+# Handoff: implementation (Claude Sonnet 5.5 sessions)
 
-**Do not start until the owner confirms the Fable review is closed.** The architect will update docs and ADRs with accepted review changes first.
+**Start only after the owner confirms R0 is closed** (architecture documents match `docs/review/REMEDIATION_REGISTER.md`).
 
 ## Your role
 
-Implement one story at a time, exactly as specified. You are not the architect: when docs are silent or contradictory, stop and record the gap in the story's "Gaps found" section, then ask the owner.
+Implement one work package at a time, exactly as specified in `docs/planning/packages/`. You are not the architect: when the package and the cited documents are silent or disagree, stop and ask the owner. Do not invent architecture.
 
 ## Setup
 
 ```bash
 cd /Users/shroddhaghosh/Desktop/Hackathons/contextproof-agent
-uv sync          # after CPA-001
+uv sync          # after WP-01
 ```
 
-Work on a branch per story (`feature/cpa-0xx-short-name`) or in a git worktree per lane. Never work in or modify `../Adaptive Intelligence Challenge/`.
+One branch per package (`feature/wp-xx-short-name`) or one git worktree per lane. Never work in or modify `../Adaptive Intelligence Challenge/`.
 
-## Order
+## Sequence
 
-1. CPA-001, then CPA-002 (one session, serial). These freeze `config.py` and `domain/models.py`.
-2. Four parallel lanes (docs/planning/DEPENDENCY_GRAPH.md §3), each a separate session owning its directories:
-   - Lane A: 010, 060, 043, 012, 050, 052
-   - Lane B: 023, 024, 040, 041, 011
-   - Lane C: 044, 030, 032, 031, 033, 034, 051, 061
-   - Lane D: 053, 020, 021, 022, 042
-   Respect each story's "Dependencies"; if a dependency is not merged yet, code against its documented interface with a test double and note it.
-3. Integration session: 054 (Gate V), then 080, 070, 071, 081, then 082.
-4. P1 only after every P0 acceptance criterion passes, in the order in TASK_BREAKDOWN.md §2.
+1. **S0, one session, serial:** WP-01 (walking skeleton and the permanent gate test `tests/integration/test_skeleton_e2e.py`), then WP-02 (store). Gate S0 = WP-01 merged; record actual hours vs 3.5 h (calibration).
+2. **Three lanes** (`docs/planning/EPICS.md`, `DEPENDENCY_GRAPH.md` §4):
+   - Lane 1 Truth (`packages/lane1-truth.md`): WP-03, WP-04 + WP-05, WP-06 + WP-07, then WP-24 scenario authoring. Starts at Gate S0.
+   - Lane 2 Runtime (`packages/lane2-runtime.md`): WP-08 + WP-09, WP-10 + WP-11, WP-12. Starts when WP-02 merges (usually the S0 session continues here).
+   - Lane 3 Edges (`packages/lane3-edges.md`): WP-13, WP-14, WP-20 in one session; WP-17 probe, WP-16, WP-17, WP-15, WP-18, WP-19 in a second. Starts at Gate S0.
+   A second session per lane is allowed only for packages listed as concurrent.
+3. **Proof** (`packages/proof.md`) after Gate V1: WP-21, WP-22, WP-23, WP-24, WP-25, WP-26.
+4. **P1** (`packages/P1.md`) only after every P0 acceptance criterion passes: WP-P1a, WP-P1b, WP-P1c, then WP-P1d only before the final recording.
 
-## Per story
+Gate times, calibration and cut lines: `docs/planning/IMPLEMENTATION_ROADMAP.md`.
 
-1. Read the story, every referenced doc section, AGENTS.md, and LOW_LEVEL_DESIGN.md §16.
-2. Write the named tests first (positive, negative, edge, SEC-xx); see them fail.
-3. Implement only in the story's "Expected files and modules".
-4. `uv run pytest -q && uv run ruff check . && uv run ruff format --check .`
-5. Commit with a conventional message including the story id; paste the "Required completion evidence" in the body; update `docs/planning/USER_STORIES.md` status in the same commit.
-6. Global Definition of Done: docs/planning/DEFINITION_OF_DONE.md.
+## File ownership
+
+Every file has one owner package (`DEPENDENCY_GRAPH.md` §3). Edit only your package's files. WP-01 creates stubs at final paths with final signatures; replace bodies, never signatures. Add CLI commands as new `cli/<group>.py` modules (`register(subparsers)`) and HTTP routers as new `server/<name>.py` modules (`router`); never edit `cli/__init__.py` or `server/app.py` from another package. `config.py`, `domain/*`, `forge/base.py`, `model/provider.py` and `runtime/stages.py` are frozen after S0. `.env.example` and the status table belong to the merging session.
+
+## Gate rules
+
+- Merge to `main` as soon as QG G1, G2, **G2a (skeleton test)**, G3, G4 and G5 pass. Do not wait for the owner; the owner reviews gate summaries.
+- Rebase and re-run the full suite before merging. The skeleton test is never skipped or weakened.
+- Package branches never edit `docs/planning/USER_STORIES.md`; the merge commit updates the status row.
+- Per package: write the named tests first, implement, run `uv run ruff check . && uv run ruff format --check . && uv run pytest -q`, commit with the package id and the required completion evidence in the body. Definition of done: `docs/planning/DEFINITION_OF_DONE.md`.
+- Report each gate (S0, V1, V2, V3, Trap run, proof complete) to the owner with the pytest summary and one trace file.
+
+## Model strategy
+
+| Purpose | Model | Status |
+|---|---|---|
+| Runtime classifier | `claude-sonnet-5-5` | provisional, decided by the WP-24 bake-off at V2 |
+| Runtime verifier | `claude-haiku-5-5` | provisional, decided by the WP-24 bake-off at V2 |
+| Judge and CI path | replay of the recorded pair | free; labelled "replay of <model>" |
+| Development: architecture | Claude Opus 5.5 | |
+| Development: implementation | Claude Sonnet 5.5 | these sessions |
+| Development: review | Claude Fable 5.2 | |
+
+Models never write instruction text: they return labels, cited evidence ids and stale tokens; repairs are built by code from deterministic evidence and checked by validator rules R1-R10.
+
+## Budget (live Claude use)
+
+- **$15 total proposed, pending explicit owner approval** (OWN-3), for all live use: WP-17 probe, WP-24 bake-off, recording sessions, WP-23 Trap Pack run, WP-22 live smoke, WP-25 video takes.
+- No live call before the owner approves the cap. Announce each live session to the owner first.
+- Before each live session report cumulative spend with `contextproof spend` (sums `model_calls.cost_usd` across the databases used); stop at the cap. The per-run cap ($0.50) stays; a recording process may raise `CPA_MAX_DAILY_COST_USD` for itself only.
+- Prompt versions and evidence format are frozen before the first recording; recorded fixtures are never edited by hand.
 
 ## Things that need the owner's explicit approval
 
-- Any command that spends model credits: `@pytest.mark.live` tests, `CPA_RECORD_REPLAY=1`, the Trap Pack live run, live smoke runs. **Approved 2026-11-28: $25 total** for all live Claude use during the hackathon (replay-fixture recording, Trap Pack live run, live smoke tests, demo video takes). Sessions that record may set `CPA_MAX_DAILY_COST_USD=15` for that process only; the $0.50 per-run cap stays. Before each live session, report cumulative spend (`SELECT ROUND(SUM(cost_usd),2) FROM model_calls` plus spend from earlier databases) and stop at $25. Still announce each live session to the owner before running it.
-- Creating GitHub repositories, tokens, webhooks or pushing to any remote.
-- Adding a dependency not in ADR-016.
-- Changing any normative contract (needs an ADR entry).
+- Any command that spends model credits (above).
+- Creating GitHub repositories, tokens or webhooks, or pushing to any remote.
+- Adding a dependency beyond ADR-016.
+- Changing any normative contract in `docs/architecture/**` (architect, ADR entry).
+
+## Never cut
+
+Live GitHub run (WP-22), video (WP-25), judge replay path (WP-21), write gateway (WP-10), kill switch with truthful cancellation (WP-09, WP-10), audit trail (WP-08), first recorded Trap Pack run (WP-23), validator rules R9 and R10 (WP-06), submission documents (WP-26).
 
 ## Things you must never do
 
-See AGENTS.md "Hard rules". In particular: never open the Trap Pack answers or trap files before the first recorded harness run; never give the model tools; never write outside the gateway.
-
-## Gate V (end of integration story CPA-054)
-
-Synthetic webhook to a repair PR in the local forge, with comment, statuses, a verified audit chain and the kill-switch cancellation test passing. Report Gate V status to the owner with the pytest summary and one trace file.
+See AGENTS.md "Hard rules". In particular: never open the Trap Pack answers or trap files before the first recorded harness run; never give the model tools; never write to a forge outside the gateway; never let model text reach an instruction file or GitHub.

@@ -1,54 +1,78 @@
-# User stories: index and status
+# Work packages: index and status
 
-Full stories live in `docs/planning/stories/`, one file per epic. Each story has 19 fields in a fixed order (ID, Epic, Title, Priority, Complexity, Dependencies, Can run concurrently with, User story, Technical description, Business justification, Implementation scope, Explicit non-goals, Expected files and modules, Input/output contracts, Security requirements, Acceptance criteria, Tests, Required completion evidence, Definition of done). A script check on 2026-11-28 confirmed all 42 stories carry all 19 fields.
+The backlog is 26 P0 work packages and 4 P1 packages in `docs/planning/packages/`. Each package has 19 fields in a fixed order (ID, Epic, Title, Priority, Complexity, Dependencies, Can run concurrently with, User story, Technical description, Business justification, Implementation scope, Explicit non-goals, Expected files and modules, Input/output contracts, Security requirements, Acceptance criteria, Tests, Required completion evidence, Definition of done). Criteria are written against the revision-2 decisions in `docs/review/REMEDIATION_REGISTER.md`.
 
-Gaps raised while writing the stories are resolved in `docs/architecture/LOW_LEVEL_DESIGN.md` §16; that section takes precedence over stop-gap choices inside a story.
+Status values: `todo`, `in progress`, `review`, `done`. Package branches never edit this table. The status row changes only in the merge commit on `main`, made by the session that performs the merge after the gates pass (DEFINITION_OF_DONE.md).
 
-Status values: `todo`, `in progress`, `review`, `done`. Update this table in the same commit that completes a story.
+Sizes: S 1.5 h, M 3.5 h, L 7 h of Sonnet time including tests.
 
-| ID | Title | Epic | P | Size | Depends on | Status |
+| ID | Title | Lane | P | Size | Depends on | Status |
 |---|---|---|---|---|---|---|
-| CPA-001 | Project scaffold, pinned deps, settings loader, Makefile | E0 | P0 | S | none | todo |
-| CPA-002 | Domain models, errors, port protocols, architecture rules test | E0 | P0 | S | 001 | todo |
-| CPA-010 | SQLite store and migrations | E1 | P0 | M | 002 | todo |
-| CPA-012 | Job store: idempotent create, leases, heartbeat | E1 | P0 | M | 010 | todo |
-| CPA-011 | Webhook ingress with HMAC, filters, allowlist, dedupe | E1 | P0 | M | 010, 012, 060 | todo |
-| CPA-020 | LocalForge and `local open-pr` synthetic webhook | E2 | P0 | L | 002, 010, 023, 044 | todo |
-| CPA-021 | GitHubForge reads | E2 | P0 | M | 002, 023, 044 | todo |
-| CPA-022 | GitHubForge writes | E2 | P0 | M | 021 | todo |
-| CPA-023 | Instruction discovery and entry extraction | E2 | P0 | M | 002 | todo |
-| CPA-024 | Claim tokens, deterministic evidence, entry cap | E2 | P0 | L | 023 | todo |
-| CPA-025 | Relevance scoring | E2 | P1 | S | 024 | todo |
-| CPA-026 | Extra instruction formats | E2 | P1 | S | 023 | todo |
-| CPA-030 | Provider protocol, registry, pricing, budget, ReplayProvider | E3 | P0 | M | 002, 010 | todo |
-| CPA-031 | AnthropicProvider | E3 | P0 | M | 030, 044 | todo |
-| CPA-032 | Prompt builder and envelope | E3 | P0 | M | 002, 044 | todo |
-| CPA-033 | Classify stage | E3 | P0 | M | 030, 032 | todo |
-| CPA-034 | Verify stage and decision fusion | E3 | P0 | M | 033 | todo |
-| CPA-040 | Policy registry and guard | E4 | P0 | M | 023 | todo |
-| CPA-041 | Repair planner and validator | E4 | P0 | L | 024, 040 | todo |
-| CPA-042 | Action gateway and in-flight registry | E4 | P0 | L | 010, 043, 060 | todo |
-| CPA-043 | Kill switch | E4 | P0 | M | 010 | todo |
-| CPA-044 | Egress client, redaction, outbound scan, mentions | E4 | P0 | M | 001 | todo |
-| CPA-045 | Circuit breakers | E4 | P1 | S | 042, 043, 060 | todo |
-| CPA-050 | State machine and worker | E5 | P0 | L | 012, 043, 060 | todo |
-| CPA-051 | Retry policy and error taxonomy | E5 | P0 | S | 001, 002 | todo |
-| CPA-052 | Startup recovery and reconciliation | E5 | P0 | M | 050, 042 | todo |
-| CPA-053 | Report composer | E5 | P0 | M | 002, 044 | todo |
-| CPA-054 | Pipeline wiring, end-to-end local test | E5 | P0 | L | 050, 051, 020, 024, 034, 040, 041, 042, 053 | todo |
-| CPA-060 | Audit log, hash chain, traces, `audit verify` | E6 | P0 | M | 010 | todo |
-| CPA-061 | Live dashboard with SSE and kill button | E6 | P0 | M | 060, 043 | todo |
-| CPA-062 | CLI status, runs, tail | E6 | P1 | S | 060, 043 | todo |
-| CPA-063 | Replay command | E6 | P1 | M | 060, 030, 054 | todo |
-| CPA-070 | Trap Pack harness and RESULTS.md | E7 | P0 | L | 054 | todo |
-| CPA-071 | Benign regression suite | E7 | P0 | M | 054 | todo |
-| CPA-072 | Trap scorer and contamination guard | E7 | P1 | S | 070 | todo |
-| CPA-080 | Demo repo and judge path | E8 | P0 | M | 054 | todo |
-| CPA-081 | Live GitHub sandbox and smoke run | E8 | P0 | M | 022, 054, 011 | todo |
-| CPA-082 | Submission docs | E8 | P0 | S | 080, 070, 081 | todo |
-| CPA-083 | Demo video | E8 | P1 | S | 081, 082 | todo |
-| CPA-084 | Near Miss write-up | E8 | P2 | S | 070 | todo |
-| CPA-090 | ContextProof model provider | E9 | P2 | M | 030 | todo |
-| CPA-091 | Shadow mode | E9 | P2 | M | 090, 054 | todo |
+| WP-01 | Walking skeleton (scaffold, `cli/`, contracts, `run_git`, fakes, stub stages, gate test) | S0 | P0 | M | none | todo |
+| WP-02 | Store (DB executor, schema, jobs and attempts, transition table) | S0 | P0 | M | 01 | todo |
+| WP-03 | Instruction discovery and entry extraction | 1 Truth | P0 | M | 01 | todo |
+| WP-04 | Claim tokens and deterministic evidence | 1 Truth | P0 | M | 03 | todo |
+| WP-05 | Policy registry (default branch) and structural guard | 1 Truth | P0 | M | 03 | todo |
+| WP-06 | Deterministic repair builder, validator R1-R10, planning | 1 Truth | P0 | L | 04, 05 | todo |
+| WP-07 | Report composer and REPORTING stage | 1 Truth | P0 | M | 01, 13 | todo |
+| WP-08 | Audit log, contiguous export, anchor, verify | 2 Runtime | P0 | M | 02, 13 | todo |
+| WP-09 | Kill switch and in-flight child-task registry | 2 Runtime | P0 | M | 02 | todo |
+| WP-10 | Action gateway with truthful cancellation and reconciliation | 2 Runtime | P0 | L | 09, 13 | todo |
+| WP-11 | Runtime: transitions, retries, restart, supersession, rerun | 2 Runtime | P0 | L | 02, 09 | todo |
+| WP-12 | Dashboard, SSE, control API | 2 Runtime | P0 | M | 08, 09 | todo |
+| WP-13 | Egress, redaction, safe rendering | 3 Edges | P0 | M | 01 | todo |
+| WP-14 | LocalForge (async isolated git, plumbing commits) | 3 Edges | P0 | L | 02, 03 | todo |
+| WP-15 | Webhook ingress hardening | 3 Edges | P0 | S | 02 | todo |
+| WP-16 | Provider registry, pricing, budget, replay | 3 Edges | P0 | M | 02 | todo |
+| WP-17 | Anthropic adapter (live check day one) | 3 Edges | P0 | M | 01 (probe); 13, 16 | todo |
+| WP-18 | Prompt builder and classify stage | 3 Edges | P0 | M | 16, 13 | todo |
+| WP-19 | Independent verifier | 3 Edges | P0 | S | 18 | todo |
+| WP-20 | GitHubForge (merge base, Git Data API writes) | 3 Edges | P0 | L | 13, 14, 03 | todo |
+| WP-21 | Judge path (`demo run`, `demo kill`) | Proof | P0 | M | V1, 12, 16, 18 | todo |
+| WP-22 | Live GitHub sandbox and smoke run | Proof | P0 | M | 20, 21, 15 | todo |
+| WP-23 | Trap Pack harness and first recorded run | Proof | P0 | L | V1, 16, 17, 18 | todo |
+| WP-24 | Benign suite and runtime model bake-off | Proof | P0 | L | V1, 16, 17, 18 | todo |
+| WP-25 | Demo video | Proof | P0 | M | 22, 12, 21 | todo |
+| WP-26 | Submission documents | Proof | P0 | S | 21-25 | todo |
+| WP-P1a | Circuit breakers | P1 | P1 | S | 08, 09, 10 | todo |
+| WP-P1b | CLI `status`, `runs`, `tail` | P1 | P1 | S | 08, 09, 12 | todo |
+| WP-P1c | Trap scorer and contamination test | P1 | P1 | S | 23 | todo |
+| WP-P1d | Extra formats, table rows, long-entry splitting | P1 | P1 | S | 03 | todo |
 
-Totals: 42 stories; P0 32, P1 7, P2 3; sizes S 11, M 24, L 7.
+Totals: P0 26 (S 3, M 16, L 7; 109.5 h), P1 4 (S 4; 6 h). Gate V1 = WP-02 to WP-11 and WP-13 to WP-15 merged with the V1 checks (IMPLEMENTATION_ROADMAP.md).
+
+Owner tasks OWN-1 to OWN-5 are in TASK_BREAKDOWN.md §4. Recording replay fixtures is part of OWN-3, not a package.
+
+## Old story to package mapping
+
+| Old stories | Package |
+|---|---|
+| CPA-001, CPA-002, CPA-054 | WP-01 |
+| CPA-010, CPA-012 | WP-02 |
+| CPA-023 (bullets, paragraphs, code blocks) | WP-03; remainder in WP-P1d |
+| CPA-024 (path, rename, script, node version, file touched) | WP-04 |
+| CPA-040 | WP-05 |
+| CPA-041 | WP-06 |
+| CPA-053 | WP-07 |
+| CPA-060 | WP-08 |
+| CPA-043 | WP-09 |
+| CPA-042 | WP-10 |
+| CPA-050, CPA-051, CPA-052 | WP-11 |
+| CPA-061 | WP-12 |
+| CPA-044 | WP-13 |
+| CPA-020 | WP-14 |
+| CPA-011 | WP-15 |
+| CPA-030 | WP-16 |
+| CPA-031 | WP-17 |
+| CPA-032, CPA-033 | WP-18 |
+| CPA-034 | WP-19 |
+| CPA-021, CPA-022 | WP-20 |
+| CPA-080 | WP-21 |
+| CPA-081 | WP-22 |
+| CPA-070 | WP-23 |
+| CPA-071 | WP-24 |
+| CPA-083 (raised to P0) | WP-25 |
+| CPA-082 | WP-26 |
+| CPA-045, CPA-062, CPA-072, CPA-026 | WP-P1a, WP-P1b, WP-P1c, WP-P1d |
+| CPA-084 | P2, after submission (no package) |
+| CPA-025, CPA-063, CPA-090, CPA-091 | removed from this plan |

@@ -31,7 +31,7 @@ One submission per team, through the form linked on the Trap Pack page (`https:/
 2. A demo video of 3 minutes or less showing one full unattended run, trigger to result, with no human touching the keyboard in the middle. Hosted where a judge can open it without an account (unlisted YouTube is fine).
 3. Team members (each registered individually on the registration form), the one track entered, and any partner challenges.
 
-A judge must be able to:
+Each project is run and reviewed by several judges on structured forms; judges run every project, so the run-it path is not optional reading. A judge must be able to:
 
 - **Run it**: clone, follow the README, fill `.env.example`, working in under 15 minutes. Name the API keys needed and their tier.
 - **Watch it work**: the demo shows a real task from trigger to finish.
@@ -90,7 +90,8 @@ Safety bonus, +1 each, up to +4 on top of 100%:
 
 ## 6. Tracks and partner challenges
 
-- Track entered: **T5 Developer Workflow** ("a pull request opens; the agent reads the diff ... flags the risky change ... pushes the trivial fixes itself"). This is a direct fit.
+- Track entered: **T5 Developer Workflow**. The brief's full example run: "a pull request opens; the agent reads the diff, runs the tests, flags the risky change, leaves line comments and pushes the trivial fixes itself." ContextProof Agent covers three of those verbs (reads the diff, flags the risky change, pushes the trivial fix); it does not run tests or leave line comments, and the README says so.
+- Partner prizes that follow placement, with no opt-in: Developer Workflow winners receive onBuzz credits; "top teams overall" receive Adaption credits (see PROJECT_RELATIONSHIP.md).
 - Partner challenges are opt-in and do not change the main score. Relevant: **Graphify** (code knowledge graph; optional, not planned) and **Adaption** (train your own model; $500 credits per builder). Adaption is both an Agentware partner and the organiser of the separate Adaptive Intelligence Challenge. See PROJECT_RELATIONSHIP.md before opting in.
 
 ## 7. Prizes
@@ -102,4 +103,4 @@ Prizes are paid to registered individuals after an identity check.
 
 1. **Answered 2026-11-28: eligible as long as it is built during the 72-hour window** (organisers' reply, reported by the owner; see PROJECT_RELATIONSHIP.md). Original question: is a project whose *idea and label taxonomy* were also explored in a different, concurrent hackathon (Adaptive Intelligence Challenge, by Adaption) eligible, given that no code or data is shared? The brief says "your skills, ideas and experience come with you; the code is new", which suggests yes, but there is no explicit rule on concurrent entries.
 2. Does the Adaption partner challenge expect a model trained during the Agentware window? Our future specialised model would be trained for the other challenge.
-3. Is a replay (recorded-response) model provider acceptable as the judge's no-cost path, given "prerecorded demos or hardcoded outputs" will not score well? We plan to label it clearly and keep the demo video live.
+3. **Closed by the brief's FAQ:** "Free tiers, a mock mode or a recorded trace for expensive paths are all fine. Say clearly in your README what a test run costs." The replay provider is the judge's no-cost path, labelled "replay of <model>" in the dashboard, comments and traces; the README states the cost of a live run; the demo video and `traces/live/` stay live.

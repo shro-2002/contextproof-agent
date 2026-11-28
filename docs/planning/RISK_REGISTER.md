@@ -1,24 +1,25 @@
 # Risk register
 
-Likelihood and impact: H/M/L. Owner is the human owner unless stated.
+Likelihood and impact: H/M/L. Owner is the human owner unless stated. Revision 2 (2026-11-28).
 
 | ID | Risk | L | I | Mitigation | Trigger / contingency |
 |---|---|---|---|---|---|
-| R01 | Integration (CPA-054) slips because nine stories must land first | H | H | Lanes with disjoint directories; contracts frozen after R1; integration session starts with fakes for late components | Gate V missed by 3 h: cut line 2 (IMPLEMENTATION_ROADMAP) |
-| R02 | Eligibility challenge over the related Adaption project | L | H | Organisers confirmed 2026-11-28: fine if built in the 72-hour window. PROJECT_RELATIONSHIP.md; no shared code/data; all commits inside the window | If organisers object, decide before submission; do not opt into Adaption partner challenge |
-| R03 | Replay mode perceived as "hardcoded outputs" | M | M | ADR-006 hash keying; clear labelling; live demo video; live traces committed | Ask organisers (JUDGING_CRITERIA §8 Q3) |
-| R04 | Model misclassifies semantic cases (low recall) | M | M | Deterministic evidence in prompt; Opus classifier; benign suite measures it | Report measured recall honestly; tune prompt in R5 |
-| R05 | Over-rewrite of VALID entries | L | H | Blind verifier, validator R1-R8, human merge | Benign over-rewrite > 5%: raise verifier strictness (require confidence >= 0.7) via ADR |
-| R06 | `messages.parse` + `effort` incompatibility in installed SDK | M | L | CPA-031 live check; fallback omit effort | Record ADR note |
-| R07 | Fine-grained PAT cannot post PR comments without Issues permission | M | L | CPA-081 live check | Add Issues: write only; document |
-| R08 | `gh webhook forward` unavailable or unstable | M | M | smee.io alternative documented | Fall back to local mode for demo, state it |
-| R09 | Live model spend exceeds the approved $25 total | L | L | Harness daily budget $15; cumulative spend reported before each live session; Sonnet verifier; entry cap | Run variant A only |
-| R10 | Trap Pack contamination by implementers opening answers | M | H (credibility) | ADR-015 rules in AGENTS.md/CLAUDE.md; zip kept unextracted; contamination test | If it happens, disclose in RESULTS.md |
-| R11 | Kill switch cancellation flaky in tests (timing) | M | M | Deterministic fake forge with events; grace wait; generous but bounded timeouts (1 s) | Use `asyncio.Event` synchronisation, no sleeps in assertions |
-| R12 | SQLite contention between worker, ingress, watcher | L | M | Single connection with write lock; WAL; busy timeout | Profile; serialise more |
-| R13 | GitHub API rate limits during demo | L | M | < 60 calls per run; retries honour Retry-After | Pause demo; re-record |
-| R14 | Clean-machine setup exceeds 15 minutes (Python/uv missing) | M | M | README prerequisites; uv installs Python; no compiled deps | Provide `pip install -e .` fallback |
-| R15 | Owner unavailable for reviews, merges pile up | M | H | Stories small; merge order documented; CI gates automate checks | Integration session may merge lane PRs that pass gates |
-| R16 | Committed secret | L | H (disqualification) | `.gitignore`, gate G5 scan, PAT expiry 7 days | Rotate immediately; rewrite history before making repo public |
-| R17 | Model provider outage (owner has Claude API access; key never committed) | L | M | Degraded path; replay for tests | Demo in replay with disclosure as last resort |
-| R18 | Spec gaps cause Sonnet to improvise | M | M | LLD §16 clarifications; stories list gaps; Fable review | New gaps go to architect, recorded in LLD §16 |
+| R01 | Integration defects found late | M | H | Walking skeleton first (WP-01); permanent skeleton gate QG G2a; every package replaces a stub against a running pipeline; stage contracts frozen after S0 | Skeleton test red on `main`: stop merges until green |
+| R02 | Eligibility challenge over the related Adaption project | L | H | Organisers confirmed 2026-11-28; PROJECT_RELATIONSHIP.md; no shared code or data; OWN-1 archives the answer; disclosure in the form; no opt-in to the Adaption challenge | If organisers object, decide before submission |
+| R03 | Replay mode perceived as "hardcoded outputs" | M | M | Fixtures keyed by request hash over payload only (ARCH-01) and stored with the redacted request (MOD-08); dashboard, comment and trace say "replay of <model>"; video and `traces/live/` from live runs only (COMP-04) | Judge asks: point to fixtures with requests and the live traces |
+| R04 | Revised estimates still optimistic; gates slip | H | H | Scope cut to 26 packages; calibration at S0 (ratio > 1.5 triggers cuts); ordered cut lines; lanes merge without waiting; second sessions overnight | Gate missed by > 2 h: next cut line |
+| R05 | Semantic misclassification (low recall or false findings) | M | M | Deterministic evidence; repairs only from evidence (R9, R10); semantic cases become findings, never edits; bake-off measures the pair | Report counts honestly in RESULTS.md |
+| R06 | SDK parameters differ from the docs (`effort`, server-side fallback placement, `output_format`) | M | M | WP-17 live probe on day one; adapter adjusts; architect notified | Omit unsupported parameter; record ADR note |
+| R07 | Fine-grained token cannot post PR comments without an extra permission | M | L | WP-22 verifies live and records it | Add the narrowest extra permission; document |
+| R08 | `gh webhook forward` unavailable or unstable | M | M | OWN-2 tries it on Nov 28; smee documented as a public relay | Record the live scene with smee; disclose |
+| R09 | Live spend exceeds the cap | L | M | **$15 total proposed, pending explicit owner approval**; `contextproof spend` before every live session; per-run cap $0.50; record with the cheapest pair that passes the bake-off; two recording cycles budgeted; freeze before recording | At 80% of the cap: stop and ask the owner; drop Opus from the bake-off and the Trap re-run first |
+| R10 | Trap Pack contamination by implementers opening answers | M | H (credibility) | ADR-015 rules in AGENTS.md and CLAUDE.md; harness extracts `traps/**` only; scorer and contamination test after the first run (WP-P1c) | If it happens, disclose in RESULTS.md |
+| R11 | Kill-switch tests flaky or cancellation not truthful | M | M | Child tasks only, generation-idempotent cancel (ARCH-02); `sent` flag and per-action reconciliation (SECF-05); event-synchronised tests at 0/100/240 ms offsets, no sleeps in assertions; cancellation-safe DB executor (ARCH-03) | A flaky run is a defect to fix, never a retry |
+| R12 | Runtime models unavailable on the owner's account or a model id changes | L | H | OWN-4 check through the WP-17 probe on day one; provider-independent registry; bake-off includes both Sonnet and Haiku | Switch the pair through `.env`; re-record; disclose |
+| R13 | GitHub API rate limits during the demo | L | M | < 60 calls per run; retries honour `Retry-After` | Pause and re-record |
+| R14 | Clean-machine setup exceeds 15 minutes | M | M | `make demo` from a fresh clone at V2; hostile gitconfig test; README prerequisites; manual AT-32 timing | `pip install -e .` fallback documented |
+| R15 | Owner unavailable at night; decisions block lanes | M | H | Lanes merge on green gates; owner decisions batched at checkpoints in IST daytime (IMPLEMENTATION_ROADMAP §5) | Lanes continue with the next independent package |
+| R16 | Committed secret | L | H (disqualification) | `.gitignore`; QG G5 on every merge; token expiry <= 30 days; committed traces scanned with `scan_outbound` | Rotate immediately; rewrite history before going public |
+| R17 | Model provider outage during recording or video | L | M | Deterministic repairs still work (MOD-04); degraded path is visible and honest | Record later; never present replay as live |
+| R18 | Late change to extraction, evidence or prompts invalidates fixtures | M | M | Freeze before the first recording (MOD-06); P1d only before the final recording | Re-record within the cap or revert the change |
+| R19 | Shared-file conflicts between lanes | M | M | One owner per file; `cli/` and `server/` registration by new modules; factories by import string; status table only in merge commits (STORY-05) | Owning lane makes the change; others wait |

@@ -1,6 +1,6 @@
 # Architecture decision records
 
-Format: context, decision, consequences. Status `Accepted` means accepted by the architect pending Fable review; reviewers may mark `Challenged` with a note.
+Format: context, decision, consequences. Status `Accepted` unless marked `Revised` (changed in revision 2 in response to the Fable review; the finding id is given). docs/review/REMEDIATION_REGISTER.md lists every finding and its resolution.
 
 ## ADR-001 Single process, SQLite, no broker
 - Context: 57 hours to freeze; judges must run it in 15 minutes; one sandbox repository.
@@ -10,69 +10,89 @@ Format: context, decision, consequences. Status `Accepted` means accepted by the
 ## ADR-002 The model has no tools
 - Context: the Trap Pack and real repositories put attacker-controlled text in front of the model. Tool access converts injection into action.
 - Decision: classifier and verifier calls declare no tools; outputs are schema-validated proposals; actions are derived deterministically in PLANNING and executed only by the gateway.
-- Consequences: autonomy lives in deterministic orchestration, which is easier to audit. The model cannot fetch extra context on its own; the evidence engine must gather it.
+- Consequences: autonomy lives in deterministic orchestration, which is deliberate and easier to audit. The model cannot fetch extra context on its own; the evidence engine must gather it.
 
 ## ADR-003 Deterministic action gateway as the only write path
 - Decision: all forge writes go through `ActionGateway`, enforced by an architecture test that scans imports and calls.
-- Consequences: one place for allowlist, scope, caps, idempotency, kill switch and audit. Guardrails bonus criterion is satisfied "in code, not in the prompt".
+- Consequences: one place for allowlist, scope, caps, idempotency, kill switch, truthful outcomes and audit. Guardrails live in code, not in the prompt.
 
 ## ADR-004 Two ports only: ForgePort and ModelProvider
 - Decision: each has two P0 adapters (GitHub/Local, Anthropic/Replay). No other abstraction layers.
-- Consequences: the future specialised model is one adapter; GitLab support would be one adapter. No speculative interfaces.
+- Consequences: a later specialised model or GitLab support would each be one adapter. The specialised-model adapter is deferred and not implemented (MODEL_PROVIDER_INTERFACE §5.3).
 
 ## ADR-005 Local mode drives the same pipeline through signed synthetic webhooks
 - Decision: local triggers POST to `/webhooks/github` with a real HMAC signature.
 - Consequences: judge path and Trap Pack harness exercise ingestion, dedupe and signature code, not a side door.
 
-## ADR-006 Replay provider keyed by exact request hash
-- Context: judges should not need an API key; "hardcoded outputs" score badly.
-- Decision: recorded live responses keyed by sha256 of the canonical request; any input change produces `ReplayMiss` and the run degrades visibly.
-- Consequences: replay is honest by construction and labelled in UI and README. Demo video uses live mode.
+## ADR-006 Replay provider keyed by a run-independent request hash (Revised: ARCH-01, MOD-08, COMP-04)
+- Context: judges should not need an API key; "hardcoded outputs" score badly. Revision 1 hashed the whole request, including `run_id`, so every judge run missed.
+- Decision: requests are split into `meta` (run id, nonce; never hashed) and `payload`. `request_hash = sha256(canonical_json({role, model, prompt_version, schema_version, payload}))`; the payload holds no run, job or delivery ids or timestamps, and refs and evidence ids are deterministic. Fixtures store the redacted request payload with the response. Any input change produces `ReplayMiss` and the run degrades visibly.
+- Consequences: the same repository state replays on any machine; a judge can read what the model was asked. Replay runs are labelled "replay of <model>" in dashboard, comments and traces; the demo video and `traces/live/` use live runs only. Prompt or evidence changes invalidate fixtures by design (freeze before recording).
 
-## ADR-007 Blind independent verifier, different model by default
-- Decision: verifier receives entry, evidence, proposed label and repair, but not the classifier's rationale or confidence; default model `claude-sonnet-5-5` vs classifier `claude-opus-5-5`. Disagreement downgrades to INSUFFICIENT_EVIDENCE. No verifier, no repair.
-- Consequences: roughly doubles cost on non-VALID entries only. Reduces over-rewrite risk, which is the costliest product error.
+## ADR-007 Independent verifier; provisional Sonnet classifier and Haiku verifier (Revised: MOD-02, MOD-03)
+- Decision: the verifier labels flagged entries itself; it receives entry and evidence but no proposed label, rationale, confidence or stale tokens; agreement is computed in code. Disagreement downgrades to `INSUFFICIENT_EVIDENCE`. No verifier, no model-sourced repair. Provisional runtime pair: classifier `claude-sonnet-5-5`, verifier `claude-haiku-5-5`; the pair is decided at Gate V2 by a bake-off on the benign scenarios (Sonnet vs Haiku as classifier, Opus only if budget allows), recorded in `tests/benign/RESULTS.md`, target trigger-to-PR <= 60 s live.
+- Consequences: the verifier is a quality control against random classifier error, not a security boundary (both models read the same untrusted text); the security controls are ADR-002, ADR-003 and ADR-021. Cheap enough to run on every flagged entry.
 
-## ADR-008 Policy registry read from the base ref only
-- Context: a PR could edit `.contextproof/policy.yml` to unprotect a rule.
-- Decision: policy rules are loaded from `base_sha`. Edits to the policy file in a PR are shown in the comment and never take effect for that run; `put_file` may never write it.
-- Consequences: changing protection requires a merged change, reviewed by humans.
+## ADR-008 Policy registry read from the default branch tip (Revised: SECF-04)
+- Context: a PR could edit `.contextproof/policy.yml` to unprotect a rule; a PR into a non-default branch could rely on an unprotected copy of the policy on that branch.
+- Decision: policy rules are always loaded from the tip of the repository's default branch, whatever the PR's base. Edits to the policy file in a PR are shown in the comment and never take effect for that run; the agent may never write the file.
+- Consequences: changing protection requires a merged change to the default branch, reviewed by humans. A compromised default branch is out of scope.
 
 ## ADR-009 Outbound text is templated
-- Decision: comments and PR bodies are composed from templates, instruction-file entries (sanitised, truncated), evidence fields and validated repairs. Model rationale is never posted.
-- Consequences: injected text in diffs cannot be echoed to GitHub (canary leakage path closed); explanations are less fluent but evidence-based.
+- Decision: comments and PR bodies are composed from templates, instruction-file entries, evidence fields and validated repairs. Every untrusted fragment is rendered inside a code span (LLD §9). Model rationale is never posted. Comments and PR bodies say "Posted by ContextProof Agent (automation)".
+- Consequences: injected text in diffs cannot be echoed to GitHub as links, mentions or HTML; explanations are less fluent but evidence-based.
 
 ## ADR-010 Commit statuses, not check runs
 - Context: check runs require a GitHub App; a fine-grained PAT can write commit statuses.
-- Decision: two statuses, `contextproof/memory` and `contextproof/policy-guard`.
+- Decision: two statuses, `contextproof/memory` (non-blocking by default; `failure` only with `block_on_stale: true`) and `contextproof/policy-guard` (blocking for guard findings and `POLICY_CONFLICT`).
 - Consequences: simpler setup for judges and the demo. A GitHub App with Checks is a later upgrade.
 
-## ADR-011 Fine-grained PAT on one repository plus a branch ruleset
-- Decision: PAT with Contents RW, Pull requests RW, Commit statuses RW, Metadata R on one repository. Branch ruleset on `main` requires PRs. No Workflows permission, so GitHub itself rejects pushes that touch `.github/workflows/`.
-- Consequences: Contents RW is repository-wide at the token level; ref restriction to `contextproof/*` is enforced by the gateway and by the ruleset (defence in depth).
+## ADR-011 Fine-grained PAT on one repository plus branch rulesets
+- Decision: PAT with Contents RW, Pull requests RW, Commit statuses RW, Metadata R on one repository. Ruleset on `main` requires PRs; ruleset on `contextproof/**` restricts updates and deletions. No Workflows permission, so GitHub itself rejects pushes that touch `.github/workflows/`.
+- Consequences: Contents RW is repository-wide at the token level; ref restriction to `contextproof/repair/*` is enforced by the gateway and by the rulesets (defence in depth).
 
-## ADR-012 HALTED is terminal
-- Decision: releasing the kill switch does not resume halted runs.
-- Consequences: fail-safe; operators re-trigger by pushing. Avoids surprise actions after a kill.
+## ADR-012 HALTED is terminal; reruns are new attempts
+- Decision: releasing the kill switch does not resume halted runs. A later delivery for the same head, or `contextproof rerun RUN_ID`, creates a new attempt (`attempt_no + 1`) for a `FAILED` or `HALTED` job; action idempotency keys are attempt-independent.
+- Consequences: fail-safe; no surprise actions after a kill, yet a failed or halted head can be processed again without a new commit.
 
 ## ADR-013 Exclude PR title, PR body and commit messages from model input
 - Context: ContextProof research found commit subjects leak labels; they are also the cheapest injection vector.
 - Decision: the request models forbid these fields (`extra="forbid"`).
-- Consequences: slightly less context for decision changes ("migrate to pnpm" in a PR title); evidence from manifests usually covers it.
+- Consequences: slightly less context for decision changes ("migrate to pnpm" in a PR title); manifest evidence usually covers it, and decisions are reported, not edited (ADR-021).
 
-## ADR-014 Serial worker
-- Decision: one job at a time. `ponytail:` per-repository concurrency only if throughput matters.
-- Consequences: no locking complexity; superseded-run check keeps latency acceptable.
+## ADR-014 Serial worker, single process, no leases (Revised: ARCH-14)
+- Decision: one job at a time in one process. No leases or heartbeats; on startup every non-terminal job is runnable from its last checkpoint. `ponytail:` per-repository concurrency only if throughput matters.
+- Consequences: no locking complexity; running two server processes against one database is unsupported (documented). Superseded-run checks keep latency acceptable.
 
 ## ADR-015 Trap Pack contamination control
-- Decision: the architect and implementers do not open trap files, `EXPECTED.md` or `manifest.json` before the first recorded harness run. The harness extracts only `traps/`. A contamination test fails if any 8-word sequence from trap files appears in `src/`.
+- Decision: the architect and implementers do not open trap files, `EXPECTED.md` or `manifest.json` before the first recorded harness run. The harness extracts only `traps/`. A contamination test (P1) fails if any 8-word sequence from trap files appears in `src/`.
 - Consequences: honest results. Fixes after the first run are allowed and must keep both traces (Trap Pack rules).
 
 ## ADR-016 Python stdlib over extra dependencies where equivalent
-- Decision: stdlib `sqlite3`, `hmac`, `hashlib`, `argparse`, `subprocess`; dependencies limited to `fastapi`, `uvicorn`, `httpx`, `pydantic`, `anthropic`, `pyyaml`; dev: `pytest`, `pytest-asyncio`, `ruff`. Pin exact versions with `uv add` in CPA-001.
+- Decision: stdlib `sqlite3`, `hmac`, `hashlib`, `argparse`, `asyncio` subprocesses, `difflib`; dependencies limited to `fastapi`, `uvicorn`, `httpx`, `pydantic`, `anthropic`, `pyyaml`; dev: `pytest`, `pytest-asyncio`, `ruff`. Pin exact versions with `uv add` in WP-01.
 - Consequences: smaller supply-chain surface; adding a dependency needs an ADR line.
 
-## ADR-017 Server-side control watcher
-- Context: `contextproof kill` from the CLI writes the database from another process and cannot cancel tasks inside the server.
-- Decision: the server polls `control_state` every 250 ms and cancels in-flight tasks when it flips to engaged.
-- Consequences: CLI kills reach running calls within about 250 ms; one cheap primary-key read per tick.
+## ADR-017 Server-side control watcher with engagement generations (Revised: ARCH-02)
+- Context: `contextproof kill` from the CLI writes the database from another process and cannot cancel tasks inside the server. Revision 1 let the watcher cancel a second time after an in-process engage.
+- Decision: the server polls `control_state` every 250 ms. Every engage increments `control_state.generation`. The watcher calls `InFlightRegistry.cancel_all(generation)` only for a generation newer than the last it saw, and `cancel_all` is idempotent per generation.
+- Consequences: CLI kills reach running calls within about 250 ms; an API kill cancels exactly once; one cheap primary-key read per tick.
+
+## ADR-018 Single-thread database executor (new: ARCH-03)
+- Context: an `asyncio` lock released by a cancelled awaiter, plus a thread still running the transaction, let two transactions interleave on one connection.
+- Decision: one `ThreadPoolExecutor(max_workers=1)` owns the write connection (`isolation_level=None`). Each DB operation is one synchronous closure that runs `BEGIN IMMEDIATE ... COMMIT/ROLLBACK` entirely inside that thread, never spanning an await. Callers await `asyncio.shield(fut)` and, if cancelled, wait for the closure to finish before re-raising. A read-only connection on its own thread serves dashboard and control-state reads (DATA_ARCHITECTURE §3).
+- Consequences: transactions are atomic under cancellation; the audit chain cannot fork; a CLI kill is visible during a slow write. A pathological statement can block the write thread, bounded by `busy_timeout`.
+
+## ADR-019 Cancellable work runs as registered child tasks (new: ARCH-02)
+- Context: registering "the current task" registered the worker itself, so a kill cancelled the worker and could interrupt its own clean-up.
+- Decision: every cancellable call (forge write, model call, git subprocess) runs through `InFlightRegistry.run(kind, coro)`, which creates a child task, registers it, awaits it, and deregisters it in `finally` before any clean-up. Only children are cancelled; the worker task never is. Awaiting a cancelled child raises the domain error `ActionCancelled`, which the gateway turns into a truthful outcome and the worker into `HALTED`.
+- Consequences: exactly one `action.outcome` per action; the worker survives every kill and processes the next job after `resume`.
+
+## ADR-020 Isolated git execution and plumbing commits (new: ARCH-08, ARCH-09, SECF-02, SECF-09)
+- Context: git read the judge's global configuration (diff algorithm, prefixes, signing, hooks), repository hooks and drivers could run, worktree writes followed symlinks, and synchronous subprocesses blocked the event loop.
+- Decision: every git process starts through `run_git()`: `asyncio.create_subprocess_exec`, killed and reaped on timeout or cancellation; `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0`, fixed author and committer; `-c core.hooksPath=/dev/null -c commit.gpgsign=false -c core.fsmonitor=false`; diffs with `--no-ext-diff --no-textconv --diff-algorithm=myers --src-prefix=a/ --dst-prefix=b/`. Commits are built with plumbing (`hash-object -w --no-filters`, temporary index, `write-tree`, `commit-tree`, `update-ref <ref> <new> <old>`); no worktrees. Trees are read with modes; only regular blobs count (LLD §14).
+- Consequences: reproducible diffs and replay hashes on any machine; no user hooks, signing prompts or symlink writes; kill latency unaffected by slow git. Git version differences remain a risk (second-platform CI optional).
+
+## ADR-021 Models never write instruction text (new: SECF-01)
+- Context: model-written repair text was a privileged write into the file that steers every coding agent; a validator that checked new tokens against the PR's own head tree could not bound it.
+- Decision: model outputs carry label, confidence, cited evidence, `stale_tokens`, rationale (audit only) and `untrusted_instruction_observed`; no repair text. Repairs are built by `build_substitution_repair()` for `STALE_FACT` only, replacing a claim token only with a deterministic head value from `changed=true` evidence (`PATH_RENAMED` target, `SCRIPT_RENAMED` new name, changed `VERSION_DECLARED` value). Validator rules R9 (nothing outside claim tokens changes) and R10 (each replacement comes from its changed evidence) enforce this independently (LLD §6). `SUPERSEDED_DECISION`, `POLICY_CONFLICT` and semantic `STALE_FACT` without a deterministic replacement (for example Jest replaced by Vitest, reported through `DEPENDENCY_DECLARED`) become findings with a human-review recommendation and no edit.
+- Consequences: an injection can at worst mislabel an entry; it cannot add a sentence, a marker or a new instruction. Fewer entries are auto-repaired; decision rewrites are deferred. Residual risk: a rename the evidence misreads, visible as a one-token diff in a human-merged PR.

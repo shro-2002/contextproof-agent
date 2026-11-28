@@ -1,17 +1,15 @@
-# Epics
+# Epics (lanes)
 
-| Epic | Goal | Stories | P0 | P1 | P2 | Story file |
+Epics are the execution lanes of revision 2 (REMEDIATION_REGISTER §1). Each lane is one Sonnet session that merges to `main` on green gates; a lane may run a second session on packages its file lists mark as concurrent.
+
+| Lane | Goal | Packages (order) | Size | Effort | Starts | File |
 |---|---|---|---|---|---|---|
-| E0 Foundation | Buildable, testable skeleton with shared contracts and architecture rules | CPA-001, 002 | 2 | 0 | 0 | stories/E0-foundation.md |
-| E1 Ingestion and persistence | Authenticated, idempotent triggers and durable state | CPA-010, 011, 012 | 3 | 0 | 0 | stories/E1-ingestion-persistence.md |
-| E2 Repository analysis | Snapshot changes, parse instruction files, gather deterministic evidence | CPA-020, 021, 022, 023, 024, 025, 026 | 5 | 2 | 0 | stories/E2-repository-analysis.md |
-| E3 Reasoning | Provider-independent classification and blind verification | CPA-030, 031, 032, 033, 034 | 5 | 0 | 0 | stories/E3-reasoning.md |
-| E4 Action and safety | Policy protection, repair validation, the action gateway, kill switch, egress control | CPA-040, 041, 042, 043, 044, 045 | 5 | 1 | 0 | stories/E4-action-safety.md |
-| E5 Orchestration | State machine, retries, recovery, reports, end-to-end wiring | CPA-050, 051, 052, 053, 054 | 5 | 0 | 0 | stories/E5-orchestration.md |
-| E6 Observability | Audit chain, traces, live dashboard, CLI, replay | CPA-060, 061, 062, 063 | 2 | 2 | 0 | stories/E6-observability.md |
-| E7 Evaluation | Trap Pack harness, benign regression suite, scorer and contamination guard | CPA-070, 071, 072 | 2 | 1 | 0 | stories/E7-evaluation.md |
-| E8 Demo and submission | Judge path, live sandbox, submission docs, video, Near Miss | CPA-080, 081, 082, 083, 084 | 3 | 1 | 1 | stories/E8-demo-submission.md |
-| E9 Future model | Optional integration of the specialised ContextProof classifier | CPA-090, 091 | 0 | 0 | 2 | stories/E9-future-model.md |
-| **Total** | | **42** | **32** | **7** | **3** | |
+| S0 Skeleton | A running stub pipeline with final contracts and a permanent end-to-end gate; durable, cancellation-safe store | WP-01, WP-02 | M, M | 7 h | R0 closed (Nov 28 ~13:00) | packages/S0-skeleton.md |
+| 1 Truth | Entries, evidence, policy guard, code-built repairs, honest report | WP-03, WP-04 + WP-05, WP-06 + WP-07, then WP-24 scenario authoring | M, M, M, L, M | 21 h | Gate S0 | packages/lane1-truth.md |
+| 2 Runtime | Audit, kill switch, gateway, worker, dashboard | WP-08 + WP-09, WP-10 + WP-11, WP-12 | M, M, L, L, M | 24.5 h | WP-02 merged | packages/lane2-runtime.md |
+| 3 Edges | Egress, forges, ingress, providers, classify, verify | WP-13, WP-14, WP-20 / WP-17 probe, WP-16, WP-17, WP-15, WP-18, WP-19 | M, L, L, M, M, S, M, S | 31 h | Gate S0 | packages/lane3-edges.md |
+| Proof | Judge path, live GitHub, Trap Pack, benign and bake-off, video, submission | WP-21, WP-22, WP-23, WP-24, WP-25, WP-26 | M, M, L, L, M, S | 26 h | Gate V1 | packages/proof.md |
+| P1 | Breakers, CLI monitoring, Trap scorer, extra formats | WP-P1a, WP-P1b, WP-P1c, WP-P1d | S x4 | 6 h | all P0 accepted | packages/P1.md |
+| **P0 total** | | 26 packages | S 3, M 16, L 7 | **109.5 h** | | |
 
-Priority definitions: P0 mandatory competition functionality, security and reliability; P1 competitive differentiation, usability and demo quality, started only after all P0 acceptance criteria pass; P2 optional, only after P1.
+Priority definitions: P0 is mandatory competition functionality, safety and proof; P1 starts only after every P0 acceptance criterion passes; P2 (Near Miss write-up) happens after submission.

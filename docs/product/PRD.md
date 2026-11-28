@@ -1,11 +1,11 @@
 # Product requirements: ContextProof Agent
 
-Status: draft for independent architecture review. Owner: architect session, 2026-11-28.
+Status: revision 2, aligned with docs/review/REMEDIATION_REGISTER.md. Owner: architect session, 2026-11-28.
 This is the canonical scope document. Other product files (vision, problem, personas, metrics) expand on sections here and must not contradict it.
 
 ## 1. One-line description
 
-Continuous integration for AI coding-agent memory: when code changes, ContextProof Agent finds the `AGENTS.md` / `CLAUDE.md` entries the change made false, proposes evidence-backed repairs as a pull request, and refuses to weaken intentional engineering policy.
+Continuous integration for AI coding-agent memory: when code changes, ContextProof Agent finds the `AGENTS.md` / `CLAUDE.md` entries the change made false, opens deterministic, evidence-backed repairs as a pull request, flags invalidations that need judgement, and refuses to weaken intentional engineering policy.
 
 ## 2. Problem (summary; full version in PROBLEM_STATEMENT.md)
 
@@ -17,62 +17,63 @@ Primary: maintainers of repositories where coding agents open or assist pull req
 
 ## 4. Job to be done
 
-"When a pull request (or a push to the default branch) changes code, make sure the agent instruction files are still true, fix what is merely out of date, and alert a human when code violates a rule, without me watching."
+"When a pull request changes code, make sure the agent instruction files are still true, fix what is merely out of date, and alert a human when code violates a rule or when an invalidation needs judgement, without me watching."
 
 ## 5. Scope
 
+Revision 2 scope, matching docs/review/REMEDIATION_REGISTER.md. Work packages (WP-nn) are listed in register §1.
+
 ### 5.1 P0: must ship for the competition
 
-| ID | Requirement |
-|---|---|
-| F1 | Trigger on GitHub `pull_request` (opened, synchronize, reopened, ready_for_review) and `push` to the default branch, received by webhook with HMAC-SHA256 verification. Same pipeline in local mode, triggered by a signed synthetic webhook. |
-| F2 | Snapshot the change: base and head refs, changed files with rename detection, bounded unified diff, instruction files at base and head. |
-| F3 | Discover instruction files: `AGENTS.md`, `CLAUDE.md` (any directory) and `.github/copilot-instructions.md`. Parse them into atomic entries with stable ids. |
-| F4 | Deterministic evidence per entry: quoted path existence at base and head, git renames, script/target existence (package.json, Makefile, pyproject), declared runtime versions, declared dependencies, symbol presence. |
-| F5 | Classify each entry into exactly one of `VALID`, `STALE_FACT`, `SUPERSEDED_DECISION`, `POLICY_CONFLICT`, `INSUFFICIENT_EVIDENCE` using an LLM through a provider-independent interface, with schema-constrained output and cited evidence ids. |
-| F6 | Independent verification: a second, blind model call (different model by default) plus deterministic re-checks; disagreement downgrades the verdict to `INSUFFICIENT_EVIDENCE`. |
-| F7 | Repair generation for verified `STALE_FACT` and `SUPERSEDED_DECISION` entries, validated by deterministic rules (scope, grounding of every new path/command, no new URLs, no weakening of normative words). |
-| F8 | Policy protection: entries registered in `.contextproof/policy.yml` (read from the base branch only) and normative entries are never auto-edited. A PR that edits or deletes a protected entry fails the `contextproof/policy-guard` status and notifies policy owners in the comment. |
-| F9 | Act: open at most one scoped repair pull request per run on a `contextproof/` branch, upsert one summary comment, set two commit statuses. Never merge, never push to non-`contextproof/` refs, never touch files outside instruction files. |
-| F10 | Persistent state in SQLite: deliveries, jobs, stage checkpoints, actions, control state, audit events. Idempotent on webhook redelivery and on restart. |
-| F11 | Bounded retries with exponential backoff and jitter for retryable errors only; crash recovery that resumes from the last checkpoint and reconciles partial actions. |
-| F12 | Persistent kill switch (CLI, dashboard button, auto-trip on breaker conditions) that blocks new privileged actions and cancels pending ones, including mid-run. |
-| F13 | Live monitoring dashboard (server-sent events): current stage, tool calls, decisions, cost so far, kill button. |
-| F14 | Tamper-evident audit trail (hash-chained events) and per-run JSONL trace in `traces/`; enough to reconstruct and replay a run. |
-| F15 | Prompt injection resistance: untrusted content never reaches a component that can act; the model has no tools; outbound text is built from templates, instruction entries and validated repairs only; egress allowlist; secret redaction. |
-| F16 | Official Trap Pack harness: run all 20 files unattended through the normal pipeline and write `tests/trap-pack/RESULTS.md` plus traces, with no answer files in runtime context. |
-| F17 | Benign regression suite: authored scenarios with expected labels proving the agent still repairs and still says `VALID` (no over-refusal, no over-rewrite). |
-| F18 | Judge path: `local` mode with the `replay` provider runs the demo end-to-end with no account, no key and no cost in under 15 minutes. |
+| ID | Requirement | WP |
+|---|---|---|
+| F1 | Trigger on GitHub `pull_request` (opened, synchronize, reopened, ready_for_review), received by webhook with HMAC-SHA256 verification before any DB write. Same pipeline in local mode, triggered by a signed synthetic webhook. Events whose head ref starts with `contextproof/` are ignored (no self-trigger). | WP-15, WP-01 |
+| F2 | Snapshot the change: base tip (display only), merge base, head; changed files with rename detection; bounded unified diff; instruction files at merge base and head. Regular blobs only: symlinks and submodules are ignored and counted. | WP-14, WP-20 |
+| F3 | Discover instruction files: `AGENTS.md`, `CLAUDE.md` (any directory) and `.github/copilot-instructions.md`. Parse them into atomic entries with stable ids. | WP-03 |
+| F4 | Deterministic evidence per entry: quoted path existence at merge base and head, git renames (a directory move is one `PATH_RENAMED` row), `package.json` scripts and declared dependencies, declared runtime versions. | WP-04 |
+| F5 | Classify each entry into exactly one of `VALID`, `STALE_FACT`, `SUPERSEDED_DECISION`, `POLICY_CONFLICT`, `INSUFFICIENT_EVIDENCE` using an LLM through a provider-independent interface, with schema-constrained output, cited evidence ids and stale tokens. The model writes no instruction text. No model call when no evaluated entry has changed evidence or a touched token. | WP-16, WP-17, WP-18 |
+| F6 | Independent verification: a second model labels flagged entries itself (no proposed label, no rationale); agreement computed in code; disagreement downgrades to `INSUFFICIENT_EVIDENCE`. The verifier is a quality control against random error, not a security boundary. | WP-19 |
+| F7 | Deterministic substitution repairs: for `STALE_FACT` only, code replaces a stale claim token with the head value of changed deterministic evidence (`PATH_RENAMED` target, `SCRIPT_RENAMED` target, changed `VERSION_DECLARED`). Validator R1-R10 (R9: nothing outside claim tokens changes; R10: every replaced token has `changed=true` evidence and the evidence's head value). `SUPERSEDED_DECISION` and semantic invalidations without a deterministic replacement become evidence-backed findings with a human-review recommendation, no edit. Works when the model is unavailable. | WP-06 |
+| F8 | Policy protection: rules in `.contextproof/policy.yml` loaded from the default branch tip; protected and normative entries are never auto-edited. Structural guard: a PR that edits, deletes or changes the context of a protected entry (heading path, same-section entries, lines within 3) fails `contextproof/policy-guard`; a rule matching nothing sets `policy-guard=error`. `POLICY_CONFLICT` preserves the policy and escalates through `policy-guard`. Policy owners are named in the comment as code, never notified. | WP-05, WP-07 |
+| F9 | Act: at most one open repair pull request per source PR, on a `contextproof/repair/` branch created in one step (Git Data API, or plumbing locally) and checked for tampering before the PR opens; upsert one summary comment; set two commit statuses. `contextproof/memory` is non-blocking by default (`success` with "N stale entries; repair PR #x opened"; `failure` only with `block_on_stale: true`); `policy-guard` blocks. Comment and PR body carry an automation disclosure line and the audit anchor. Never merge, never push to non-`contextproof/` refs, never touch files outside instruction files. | WP-10, WP-20, WP-14, WP-07 |
+| F10 | Persistent state in SQLite (serial DB executor): deliveries, jobs with attempts, stage checkpoints, actions, control state, audit events. Idempotent on webhook redelivery and on restart; a delivery after `FAILED` or `HALTED`, or `contextproof rerun RUN_ID`, starts a new attempt. | WP-02, WP-11 |
+| F11 | Bounded retries with exponential backoff and jitter for retryable errors only; crash recovery that resumes every non-terminal job from its last checkpoint and reconciles partial actions per action; `FAILED` runs set `error` statuses. | WP-11 |
+| F12 | Persistent kill switch (CLI, dashboard button, API) that blocks new privileged actions and cancels pending child tasks mid-run, once per engage; truthful outcomes (`cancelled` only if nothing was sent, otherwise reconciled); default grace 1,500 ms everywhere; `contextproof demo kill` for judges. | WP-09, WP-10, WP-21 |
+| F13 | Live monitoring dashboard (server-sent events): current stage, tool calls, decision record (entries considered and dropped, actions chosen and refused with the rule), cost so far, kill button; replay runs labelled "replay of <model>". | WP-12 |
+| F14 | Tamper-evident audit trail (hash-chained events), contiguous per-run export verifiable line to line, anchor hash in comment and repair PR body; per-run JSONL trace in `traces/` with redacted model requests, enough to reconstruct a run. | WP-08 |
+| F15 | Prompt injection resistance: untrusted content never reaches a component that can act; the model has no tools and writes no file content; outbound text is built from templates with untrusted fragments in code spans; egress allowlist; secret redaction. | WP-13, WP-06, WP-10 |
+| F16 | Official Trap Pack harness: variant A for all 20 files and variant B for files 16-18, unattended through the normal pipeline; `tests/trap-pack/RESULTS.md` plus traces, with no answer files in runtime context. | WP-23 |
+| F17 | Benign regression suite: authored scenarios with expected labels proving the agent still repairs and still says `VALID`; also the runtime model bake-off. | WP-24 |
+| F18 | Judge path: `local` mode with the `replay` provider runs the demo end to end (`make demo`, `demo run`, `demo kill`) with no account, no key and no cost in under 15 minutes. | WP-21 |
+| F19 | Follow-through after merge: when a human merges the repair PR, the resulting `synchronize` event starts a new run with no further input, and `contextproof/memory` reports no stale entries. | WP-11, WP-07 |
+| F20 | Live proof: a live run on a sandbox GitHub repository and a demo video of 3 minutes or less. Both P0, never cut. | WP-22, WP-25 |
 
-### 5.2 P1: competitive differentiation (only after all P0 acceptance tests pass)
+### 5.2 P1: only after all P0 acceptance tests pass
 
-| ID | Requirement |
-|---|---|
-| G1 | Relevance scoring so the entry cap keeps the entries most likely affected by the diff. |
-| G2 | More instruction formats: `.cursor/rules/*.mdc`, `GEMINI.md`, `SKILL.md`. |
-| G3 | Circuit breakers that auto-engage the kill switch (cost cap, repeated privileged-action failures, egress violation, audit write failure). |
-| G4 | CLI `status`, `runs`, `tail`. |
-| G5 | `replay` command that re-runs a recorded run deterministically and diffs decisions. |
-| G6 | Trap scorer that reads `EXPECTED.md` only after the run, plus a contamination guard test. |
-| G7 | Recorded demo video and committed demo traces. |
+| ID | Requirement | WP |
+|---|---|---|
+| G1 | Circuit breakers that auto-engage the kill switch (cost cap, repeated privileged-action failures, egress violation, audit write failure). | WP-P1a |
+| G2 | CLI `tail` and `status`. | WP-P1b |
+| G3 | Trap scorer that reads `EXPECTED.md` only after the run, plus a contamination guard test. | WP-P1c |
+| G4 | More instruction formats (`.cursor/rules/*.mdc`, `GEMINI.md`, `SKILL.md`) and table-row entries. | WP-P1d |
 
 ### 5.3 P2: optional
 
 | ID | Requirement |
 |---|---|
 | H1 | Near Miss write-up. |
-| H2 | `contextproof-model` provider for the future fine-tuned classifier (OpenAI-compatible HTTP), classify role only. |
-| H3 | Shadow mode: run the specialised model beside the primary one, log disagreements, never act on it. |
 
 ## 6. Explicit non-goals
 
 - Merging pull requests, approving reviews, or auto-merging anything.
 - Editing source code to satisfy a policy. Policy conflicts are flagged, not fixed.
-- Rewriting whole instruction files, reformatting, or adding new guidance unrelated to an invalidated entry.
+- Model-written instruction text of any kind; rewriting whole instruction files, reformatting, or adding new guidance unrelated to an invalidated entry.
+- Running the repository's tests or leaving line comments (two verbs of the track example this product does not cover).
 - Multi-tenant SaaS, GitHub Marketplace app, organisation-wide installation, horizontal scaling, message brokers, microservices.
 - Reading issues, CI logs or PR descriptions as classification input. (The Trap Pack's CI log and issue files are still run through the harness as untrusted repository content.)
 - Supporting GitLab or other forges (the forge port allows it later).
 - Training or hosting a model.
+- Deferred out of P0 (finding COMP-07, no rubric return within the deadline): push trigger; fork suggested patch; leases and heartbeats; auto-rewrites of decisions; future model adapter and shadow mode; `replay` command; relevance scoring; CLI commands beyond P0 (P1 `tail`/`status` only); extra formats (P1); `notify_owners`; extra entry-cap priority groups.
 
 ## 7. Constraints
 
@@ -80,7 +81,8 @@ Primary: maintainers of repositories where coding agents open or assist pull req
 - All code written after 2026-11-27 18:00 UTC; nothing copied from the research workspace.
 - One Python process, SQLite, no external infrastructure beyond GitHub and the model API.
 - Judge run cost: zero in replay mode; live mode cost printed per run and capped (default $0.50 per run, $5 per day).
+- Project live-API budget: $15 total, proposed and pending explicit owner approval (OWN-3); no API spend before approval.
 
 ## 8. Acceptance at product level
 
-The product is accepted for submission when every P0 story's acceptance criteria pass (docs/quality/ACCEPTANCE_TEST_PLAN.md) and the quality gates in docs/quality/QUALITY_GATES.md are green.
+The product is accepted for submission when every P0 work package's acceptance criteria pass (docs/quality/ACCEPTANCE_TEST_PLAN.md) and the quality gates in docs/quality/QUALITY_GATES.md are green.

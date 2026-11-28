@@ -31,18 +31,18 @@ Nothing in that workspace was modified, moved, renamed, deleted or executed. No 
 - No data. No mined candidate, audit sheet, `HUMAN_REVIEW_SHEET.csv`, Zenodo download or pilot result is copied. Test fixtures here are authored from scratch.
 - No credentials. The research workspace's `.env` was not read.
 
-## Future integration (P2, optional, off by default)
+## Future integration (not built for Agentware)
 
-The provider interface (`docs/architecture/MODEL_PROVIDER_INTERFACE.md`) allows a later `contextproof-model` provider that calls the fine-tuned research model over an HTTP endpoint.
-It is P2, disabled by default, and the Agentware submission must pass every P0 acceptance test without it.
-If it is ever enabled, AGENT.md must name the model, its training data licence, and the fact that it was trained for a different competition.
+The future-model adapter and shadow mode were removed from this plan (finding COMP-07): no provider for the fine-tuned research model is built during the Agentware window, and the submission uses only Anthropic models.
+If one is ever added after the competition, AGENT.md must name the model, its training data licence, and the fact that it was trained for a different competition.
 
 ## Eligibility questions
 
-1. **Agentware: answered 2026-11-28 (about 09:30 UTC).** The organisers told the owner that the project is fine as long as it is built during the 72-hour window. Source: the owner's report of the organisers' reply; the message itself is not archived in this repository (save a screenshot or link here if available). Consequence: keep every commit inside the window (first commit 2026-11-28 09:05 UTC, freeze 2026-11-30 18:00 UTC) and keep copying no code or data from the research workspace.
+1. **Agentware: answered 2026-11-28 (about 09:30 UTC).** The organisers told the owner that the project is fine as long as it is built during the 72-hour window. Source: the owner's report of the organisers' reply. **Pending owner action OWN-1:** save the message (screenshot or link) as `docs/competition/eligibility-answer.*` before submission; until then eligibility rests on recollection (finding COMP-08, deferred until the owner supplies it). Consequence: keep every commit inside the window (first commit 2026-11-28 09:05 UTC, freeze 2026-11-30 18:00 UTC) and keep copying no code or data from the research workspace.
 2. Adaptive Intelligence Challenge: its rules (verified 2026-11-27) do not mention exclusivity, but the architect did not re-read its full terms in this session. Re-check before submission.
-3. Adaption is a partner of Agentware. Opting into the Adaption partner challenge with a model trained for the Adaption challenge could look like double counting. Still open: the organisers' answer covers build timing, not the partner challenge. Recommendation: do not opt in unless they confirm this specific point.
-4. Disclose this relationship in AGENT.md and in the submission form's free-text field.
+3. Adaption is a partner of Agentware. Opting into the Adaption partner challenge with a model trained for the Adaption challenge could look like double counting. Still open: the organisers' answer covers build timing, not the partner challenge. Decision: **do not opt in** to the Adaption partner challenge.
+   Separately, the brief awards Adaption credits to "top teams overall" by placement, with no opt-in. If this entry places, it would receive an Adaption prize automatically; that is a placement prize, not a partner-challenge entry, and it is disclosed here so nobody reads it as double counting.
+4. Disclose this relationship in AGENT.md and in the submission form's free-text field (paragraph prepared in SUBMISSION_CHECKLIST.md, T-2h).
 
 ## Timestamps relevant to "new code only"
 

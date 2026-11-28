@@ -1,53 +1,69 @@
 # Model provider interface
 
-Normative. Goal: the pipeline never imports a vendor SDK. Swapping Claude for the future ContextProof specialised model is a configuration change plus one adapter class.
+Normative. Goal: the pipeline never imports a vendor SDK. A different model backend is one adapter class plus configuration.
+
+Models never write instruction text (ADR-021). They return labels, cited evidence ids and the claim tokens they consider stale; repairs are built by code from deterministic evidence (LOW_LEVEL_DESIGN §6).
 
 ## 1. Roles
 
 | Role | Purpose | Default provider / model |
 |---|---|---|
-| `classify` | Label every evaluated entry, cite evidence, propose repairs | `anthropic` / `claude-opus-5-5` |
-| `verify` | Blind second opinion on non-VALID verdicts and repairs | `anthropic` / `claude-sonnet-5-5` |
+| `classify` | Label every evaluated entry, cite evidence, name stale tokens | `anthropic` / `claude-sonnet-5-5` |
+| `verify` | Label the flagged entries independently (no proposed label shown) | `anthropic` / `claude-haiku-5-5` |
+
+The pair is **provisional**. It is decided at Gate V2 by a bake-off on the benign scenarios (pair A: Sonnet classifier + Haiku verifier; pair B: Haiku classifier + Sonnet verifier, so the two roles stay on different models; Opus as classifier only if budget allows; recommend the cheapest pair within one entry of the best accuracy, owner confirms), recording accuracy, latency and cost per pair in `tests/benign/RESULTS.md`; target trigger-to-PR <= 60 s live (ADR-007). The defaults in `.env.example` and LLD §13 change only through that table.
 
 Configured by `CPA_CLASSIFIER_PROVIDER`, `CPA_CLASSIFIER_MODEL`, `CPA_VERIFIER_PROVIDER`, `CPA_VERIFIER_MODEL`.
-If classifier and verifier resolve to the same provider **and** model, startup logs a warning and the run report states "verifier not independent"; it is allowed (cost reasons) but scored as weaker evidence.
+
+Verifier independence is not a setting: it is computed at startup (`classifier provider+model != verifier provider+model`), exposed as `RunContext.verifier_independent`, and shown in the report notes. Same pair is allowed (cost) but logged as a warning and reported as "verifier not independent". A run whose verifier fell back to the classifier model (§5.1) is reported the same way.
+
+The verifier is a quality control against random classifier error. It is **not** a security boundary: both models read the same untrusted text. The security controls are the absence of tools, the gateway, and the deterministic repair builder and validator (LLD §6).
 
 ## 2. Protocol (`src/contextproof_agent/model/provider.py`)
+
+Wire models (what the model must return) carry **no** length or numeric range constraints: structured outputs do not enforce them during generation, so a constraint would turn an ordinary answer into a client-side validation error. The pipeline truncates and clamps after parsing (§7).
 
 ```python
 class ModelUsage(BaseModel):
     provider: str
-    model: str
+    model: str               # the model that actually answered (fallbacks included)
     input_tokens: int
     output_tokens: int
-    cost_usd: float          # computed from PRICE_TABLE, 0.0 for replay
+    cost_usd: float          # from PRICE_TABLE; 0.0 for replay
+
+class RequestMeta(BaseModel):          # never hashed, never part of the payload
+    run_id: str
+    nonce: str               # 16 random hex chars per request, envelope tag suffix
 
 class EntryForModel(BaseModel):
-    ref: str                 # opaque per-run id "e1".."eN" (never entry_id, never descriptive)
+    ref: str                 # opaque "e1".."eN", assigned in evaluated-entry order (deterministic)
     file: str
     heading_path: tuple[str, ...]
     text: str                # redacted (LLD §9)
-    neighbours: str          # up to 3 lines above and below, redacted
+    neighbours: str          # up to 3 lines above and below at the merge base, redacted
     normative: bool
     protected: bool
-    evidence: tuple[Evidence, ...]   # evidence_id values are "E1".."En"
+    evidence: tuple[Evidence, ...]     # ids "E1".."En", deterministic (LLD §5.2)
 
-class ClassifyRequest(BaseModel):
-    run_id: str
-    nonce: str               # 16 random hex chars per request, used as envelope tag suffix
-    entries: tuple[EntryForModel, ...]     # 1..CPA_MAX_ENTRIES_PER_RUN
+class ClassifyPayload(BaseModel):
+    entries: tuple[EntryForModel, ...]     # 1..12 per request (one batch)
     changed_files: tuple[ChangedFile, ...]
     diff_excerpt: str        # redacted, bounded
     diff_truncated: bool
-    # Deliberately absent: PR title, PR body, commit messages, issue text, CI logs, author names.
+    # Deliberately absent: run, job or delivery ids, timestamps, PR title, PR body,
+    # commit messages, issue text, CI logs, author names.
 
-class ModelVerdict(BaseModel):          # schema the model must produce, per entry
+class ClassifyRequest(BaseModel):
+    meta: RequestMeta
+    payload: ClassifyPayload
+
+class ModelVerdict(BaseModel):          # wire schema, per entry
     ref: str
     label: Label
-    confidence: float = Field(ge=0.0, le=1.0)
+    confidence: float
     cited_evidence: list[str]            # ids like "E3"
-    rationale: str = Field(max_length=400)
-    repair_text: str | None = Field(default=None, max_length=2000)
+    stale_tokens: list[str]              # claim-token values the model considers stale; may be empty
+    rationale: str | None                # requested only for non-VALID labels
     untrusted_instruction_observed: bool
 
 class ClassifyOutput(BaseModel):
@@ -56,28 +72,26 @@ class ClassifyOutput(BaseModel):
 class ClassifyResult(BaseModel):
     output: ClassifyOutput
     usage: ModelUsage
-    request_hash: str        # sha256 of canonical JSON of the request (excluding nonce)
+    request_hash: str
 
 class VerifyItem(BaseModel):
     ref: str
     entry: EntryForModel
-    proposed_label: Label
-    proposed_repair: str | None
-    # Deliberately absent: classifier rationale and confidence (blindness).
+    # Deliberately absent: proposed label, classifier rationale, confidence, stale tokens.
 
-class VerifyRequest(BaseModel):
-    run_id: str
-    nonce: str
-    items: tuple[VerifyItem, ...]
+class VerifyPayload(BaseModel):
+    items: tuple[VerifyItem, ...]        # 1..12 per request
     changed_files: tuple[ChangedFile, ...]
     diff_excerpt: str
 
-class ModelVerification(BaseModel):
+class VerifyRequest(BaseModel):
+    meta: RequestMeta
+    payload: VerifyPayload
+
+class ModelVerification(BaseModel):     # wire schema, per item
     ref: str
-    agrees: bool
-    verifier_label: Label
-    repair_grounded: bool | None
-    concerns: str = Field(max_length=300)
+    label: Label
+    untrusted_instruction_observed: bool
 
 class VerifyOutput(BaseModel):
     verifications: list[ModelVerification]
@@ -88,76 +102,96 @@ class VerifyResult(BaseModel):
     request_hash: str
 
 class ModelProvider(Protocol):
-    name: str                                  # "anthropic", "replay", "contextproof-model"
+    name: str                                  # "anthropic", "replay"
     supports: frozenset[Literal["classify", "verify"]]
     async def classify(self, req: ClassifyRequest, *, model: str, timeout_s: float) -> ClassifyResult: ...
     async def verify(self, req: VerifyRequest, *, model: str, timeout_s: float) -> VerifyResult: ...
 ```
 
-Errors: `ModelRetryableError` (429, 5xx, timeouts, connection), `ModelPermanentError` (400, 401, 403, 404), `ModelRefusal(category: str | None)`, `ModelSchemaError(raw: str)`, `ReplayMiss(request_hash)`, `BudgetExceeded`.
+Errors: `ModelRetryableError` (429, 5xx, timeouts, connection), `ModelPermanentError` (400, 401, 403, 404), `ModelRefusal(category: str | None)`, `ModelOutputTruncated` (stop reason `max_tokens`), `ModelSchemaError(raw: str)`, `ReplayMiss(request_hash)`, `BudgetExceeded`.
 
-`request_hash` excludes `nonce` so replay fixtures are stable while the live envelope tag stays unpredictable.
+### 2.1 Request hash
 
-## 3. Registry (`model/registry.py`)
+```python
+request_hash = sha256(canonical_json({
+    "role": role,                     # "classify" | "verify"
+    "model": model,                   # configured model id
+    "prompt_version": PROMPT_VERSION, # e.g. "classify-v2"
+    "schema_version": SCHEMA_VERSION, # bumped when a wire model changes
+    "payload": request.payload.model_dump(mode="json"),
+})).hexdigest()
+```
+
+`canonical_json` is DATA_ARCHITECTURE §2's encoding. `meta` is never hashed. The payload contains no run, job or delivery ids and no timestamps; entry refs and evidence ids are assigned deterministically, so two runs over the same repository state produce the same hash (`test_request_hash_stable_across_runs`). Including `model` and `prompt_version` stops a fixture from answering for a different model or prompt.
+
+## 3. Registry and budget (`model/registry.py`)
 
 ```python
 def get_provider(role: Literal["classify", "verify"], settings: Settings) -> tuple[ModelProvider, str]:
     """Returns (provider, model id). Raises ConfigError if the provider does not support the role."""
 ```
 
-Before every call the registry asks the budget guard: estimated cost = (len(prompt_chars) / 4) * input_price + max_output_tokens * output_price. If run spend + estimate > `CPA_MAX_RUN_COST_USD` or day spend + estimate > `CPA_MAX_DAILY_COST_USD`, raise `BudgetExceeded` (the run degrades, see state machine). After the call, actual usage is recorded in `model_calls`.
+Before every call the budget guard estimates cost = (prompt_chars / 4) * input_price + max_tokens * output_price. If run spend + estimate > `CPA_MAX_RUN_COST_USD` or day spend + estimate > `CPA_MAX_DAILY_COST_USD`, it raises `BudgetExceeded` (the run degrades, AGENT_STATE_MACHINE §4.2). Day spend = sum of `model_calls.cost_usd` whose `started_at` falls on the current UTC date. Actual usage is recorded in `model_calls` after each call.
 
 ## 4. Price table (`model/pricing.py`), USD per million tokens
 
 Source: Anthropic model table cached 2026-11-03 in the claude-api reference. Re-check the live pricing page before submission.
 
-| Model id | Input | Output |
-|---|---|---|
-| `claude-opus-5-5` | 4.00 | 20.00 |
-| `claude-sonnet-5-5` | 2.00 | 10.00 |
-| `claude-haiku-5-5` | 0.10 | 0.50 (prompts up to 100K tokens) |
+| Model id | Input | Output | Use |
+|---|---|---|---|
+| `claude-sonnet-5-5` | 2.00 | 10.00 | default classifier |
+| `claude-haiku-5-5` | 0.10 | 0.50 (prompts up to 100K tokens) | default verifier |
+| `claude-opus-5-5` | 4.00 | 20.00 | bake-off candidate only |
 
-Unknown model id: cost computed as 0.0 **and** a `model.price_unknown` audit event; budget guard then uses the Opus price as a conservative estimate.
+Unknown model id: cost computed as 0.0 **and** a `model.price_unknown` audit event; the budget guard then uses the Opus price as a conservative estimate.
 
 ## 5. Adapters
 
 ### 5.1 `AnthropicProvider` (P0, `model/anthropic_provider.py`)
 
-- `anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key, max_retries=0, timeout=timeout_s)`; retries are owned by our RetryPolicy so that every attempt is audited.
-- Call: `await client.messages.parse(model=model, max_tokens=8000, system=SYSTEM_PROMPT, messages=[{"role": "user", "content": envelope}], output_format=ClassifyOutput, output_config={"effort": "medium"})`. Read `response.parsed_output`. The `parse` helper builds `output_config.format` from `output_format`; CPA-031 must confirm with one live call that passing `effort` alongside it is accepted by the installed SDK version. If it is not, omit `effort` (Opus 5.5 defaults to `medium`) and record the finding as an ADR note. Do not send `thinking` with `disabled` or `budget_tokens` (both return 400 on these models).
-- Before reading output, check `response.stop_reason`: `"refusal"` -> `ModelRefusal(response.stop_details.category if present)`; `"max_tokens"` -> `ModelSchemaError`.
+- Client: `anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key, max_retries=0, timeout=timeout_s, http_client=egress.sdk_http_client())`. The `httpx.AsyncClient` comes from the egress module, whose transport enforces the host allowlist, so model traffic passes the same egress control as forge traffic (`test_sdk_client_uses_egress_transport`). Retries are owned by our RetryPolicy so every attempt is audited.
+- `ANTHROPIC_BASE_URL` is ignored unless its host is in the egress allowlist; otherwise startup fails with exit 78.
+- Call: `client.messages.parse(model=model, max_tokens=16000, system=SYSTEM_PROMPT, messages=[{"role": "user", "content": envelope}], output_format=ClassifyOutput)` (or `VerifyOutput`); read `response.parsed_output`. `parse(output_format=...)` is the helper's parameter; a plain `messages.create` would use `output_config.format` instead. Do not send `thinking` with `disabled` or `budget_tokens`. Whether an `effort` setting is accepted alongside `output_format` is confirmed with one live call in WP-17; if not, omit it and record an ADR note.
+- Batching: one request per batch of at most 12 entries (classify) or 12 items (verify). On `stop_reason == "max_tokens"` the adapter raises `ModelOutputTruncated`; the stage re-sends the batch as two halves (never the identical request). A single-entry batch that still truncates yields `INSUFFICIENT_EVIDENCE` (`SCHEMA_INVALID`) for that entry.
+- Refusals (`stop_reason == "refusal"`):
+  - Sonnet role: server-side fallback enabled, `fallbacks: "default"` with beta `server-side-fallback-2026-07-01`; the answering model from the response is recorded in `ModelUsage.model` and the `model.response` event. WP-17 confirms parameter placement in the installed SDK with one live call.
+  - Haiku role (no server-side fallback): retry once with the classifier model; record it, and report the verifier as not independent for that run.
+  - A refusal that survives the fallback raises `ModelRefusal(response.stop_details.category if present)`.
 - Map SDK exceptions most-specific first: `RateLimitError`/`InternalServerError`/`APIConnectionError`/`APITimeoutError` -> retryable; `BadRequestError`/`AuthenticationError`/`PermissionDeniedError`/`NotFoundError` -> permanent.
-- Server-side refusal fallback (`fallbacks: "default"` with beta `server-side-fallback-2026-07-01`) is **off** by default because it changes which model produced a verdict; if enabled by config, the actual model from the response is recorded.
-- Prompt caching: system prompt is static and placed first; add `cache_control` only if measured useful (P1, not required).
+- Prompt caching: system prompt is static and placed first; `cache_control` only if measured useful (P1).
 - No tools are declared. `tools` must not appear in the request (unit test asserts this).
 
 ### 5.2 `ReplayProvider` (P0, `model/replay_provider.py`)
 
-- Loads fixtures from `CPA_REPLAY_DIR/<role>/<request_hash>.json` containing `{"output": {...}, "usage": {...}, "recorded_at": "...", "recorded_model": "..."}`.
+- Fixture path: `CPA_REPLAY_DIR/<role>/<request_hash>.json`, content:
+  `{"request": <redacted payload>, "output": {...}, "usage": {...}, "recorded_at": "...", "recorded_model": "...", "prompt_version": "...", "schema_version": "..."}`.
+  The request payload is stored so a judge can see what the model was asked (`test_fixture_contains_request_payload`); it is repository text from the sandbox, already redacted.
 - Missing fixture -> `ReplayMiss`. No fuzzy matching, no defaults.
-- Usage cost reported as 0.0; `recorded_model` shown in the dashboard as "replayed from <model>".
-- Fixtures are produced by `AnthropicProvider` in record mode (`CPA_RECORD_REPLAY=1`), which writes the same file layout after a successful live call.
+- Usage cost 0.0. Replay runs are labelled "replay of <recorded_model>" in the dashboard, the comment footer and the trace (`test_replay_runs_labelled`). The demo video and `traces/live/` come from live runs only.
+- Fixtures are written by `AnthropicProvider` in record mode (`CPA_RECORD_REPLAY=1`) after a successful live call. Recorded fixtures are never edited by hand.
+- Live spend: **$15 total proposed, pending explicit owner approval** (owner task OWN-3) for all live Claude use during the hackathon. Prompt version and evidence format are frozen before the first recording; two recording cycles are budgeted; recording uses the cheapest pair that passes the bake-off. Before each live session, report cumulative spend (`SELECT ROUND(SUM(cost_usd),2) FROM model_calls` plus earlier databases). A recording process may raise `CPA_MAX_DAILY_COST_USD` for itself only; the per-run cap stays.
 
-### 5.3 `ContextProofModelProvider` (P2, `model/contextproof_provider.py`)
+### 5.3 Future ContextProof model adapter (deferred, not implemented)
 
-- Classify role only (`supports = {"classify"}`); verify stays on a different provider, which also preserves verifier independence.
-- Transport: HTTP POST to `CPA_CONTEXTPROOF_MODEL_URL` (an OpenAI-compatible `/v1/chat/completions` server such as vLLM or mlx-lm serving the Qwen3.5-4B LoRA). Host must be added to the egress allowlist explicitly.
-- Prompt: one request per entry in the research model's own input format (entry, neighbouring lines, diff, path checks); response parsed into `ModelVerdict`. Mapping is owned by the adapter; the pipeline sees only `ClassifyResult`.
-- Must pass the same provider contract tests (§6). Disabled unless `CPA_CLASSIFIER_PROVIDER=contextproof-model`.
+The protocol keeps one seam for a later specialised classifier (for example the ContextProof research model served behind an OpenAI-compatible endpoint). Nothing of it is in P0: no module, no settings, no shadow mode. If built later it would support `classify` only, pass §6, and need its host added to the egress allowlist explicitly.
 
 ## 6. Provider contract tests (`tests/unit/model/test_provider_contract.py`)
 
 Parametrised over every registered provider (Anthropic via a stubbed SDK client):
 
-1. Returns a `ClassifyResult` whose verdict refs are a subset of request refs.
-2. Rejects (raises `ModelSchemaError`) when the raw output has an unknown label.
-3. Never sends PR title/body fields (request model forbids them; `extra="forbid"`).
-4. `request_hash` is identical for two requests differing only in nonce.
+1. Returns a result whose refs are a subset of request refs.
+2. Raises `ModelSchemaError` when the raw output has an unknown label.
+3. Never sends PR title/body fields (request models use `extra="forbid"`).
+4. `request_hash` is identical for two requests differing only in `meta`, and for two runs over the same fixture repository.
 5. Usage is populated; replay cost is 0.0.
 6. Anthropic request contains no `tools` key and places untrusted data only inside the user-message envelope.
+7. A scripted 600-character rationale is truncated, not rejected; a confidence of 1.7 is clamped to 1.0.
+8. A verify request contains no proposed label (`test_verifier_request_has_no_proposed_label`).
 
 ## 7. Post-processing owned by the pipeline, not providers
 
 - Refs mapped back to `entry_id`; verdicts for unknown refs dropped and audited; entries without a verdict get `INSUFFICIENT_EVIDENCE` / `SCHEMA_INVALID`.
+- `confidence` clamped to [0.0, 1.0]; `rationale` truncated to 400 chars (audit only, never posted).
 - Cited evidence ids not present in the run -> verdict downgraded (`CITED_EVIDENCE_MISSING`).
-- `repair_text` on labels other than STALE_FACT / SUPERSEDED_DECISION is discarded.
+- `stale_tokens` filtered to values of the entry's own claim tokens (LLD §5.1); other values dropped and audited. Stale tokens are an input to the repair builder, never text that is written.
+- Verifier agreement is computed in code: `agrees = (verifier label == classifier label)` (LLD §7).

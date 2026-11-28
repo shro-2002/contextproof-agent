@@ -9,3 +9,4 @@ var/
 *.db-journal
 # Trap Pack answer files must never sit inside the repo tree before the first recorded run.
 tests/trap-pack/_answers/
+.DS_Store

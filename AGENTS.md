@@ -6,37 +6,41 @@ ContextProof Agent: a single-process Python 3.12 service (FastAPI + asyncio + SQ
 
 ## Before you write code
 
-1. Read your story in `docs/planning/stories/`, every doc section it references, and `docs/architecture/LOW_LEVEL_DESIGN.md` §16 (clarifications that override older wording).
-2. Contracts in `docs/architecture/API_CONTRACTS.md`, `MODEL_PROVIDER_INTERFACE.md`, `DATA_ARCHITECTURE.md` and `LOW_LEVEL_DESIGN.md` are normative. Do not change a name, field, type, rule or number without adding an ADR entry to `docs/architecture/ARCHITECTURE_DECISIONS.md`.
-3. If the docs do not answer a question, stop and record the gap under the story's "Gaps found" section. Do not invent architecture.
+1. Read your work package in `docs/planning/packages/`, every document section it cites, and the rows of `docs/review/REMEDIATION_REGISTER.md` it names. The backlog index is `docs/planning/USER_STORIES.md`; sequence and gate rules are in `docs/HANDOFF_SONNET.md`.
+2. Contracts in `docs/architecture/API_CONTRACTS.md`, `MODEL_PROVIDER_INTERFACE.md`, `AGENT_STATE_MACHINE.md`, `DATA_ARCHITECTURE.md` and `LOW_LEVEL_DESIGN.md` are normative. Do not change a name, field, type, rule or number; the architect changes contracts with an ADR entry.
+3. Edit only files your package owns (`docs/planning/DEPENDENCY_GRAPH.md` §3).
+4. If the documents do not answer a question, stop and ask the owner. Do not invent architecture.
 
 ## Commands
 
 ```bash
-uv sync                      # install
-uv run pytest -q             # all tests
-uv run ruff check .          # lint
-uv run ruff format .         # format
-uv run contextproof serve    # run (after CPA-001)
-make demo                    # judge path (after CPA-080)
+uv sync                          # install
+uv run pytest -q                 # all tests, including the skeleton gate
+uv run ruff check .              # lint
+uv run ruff format .             # format
+uv run contextproof serve        # run (after WP-11)
+uv run contextproof demo run     # judge path (after WP-21); make demo
 ```
 
 ## Hard rules
 
-- MUST route every forge write (branch, file, PR, comment, status) through `actions/gateway.py`. No other module may call ForgePort write methods.
-- MUST make HTTP requests only through `security/egress.py`; only `model/anthropic_provider.py` may import `anthropic`.
+- MUST route every forge write (`create_repair_branch`, `open_pull_request`, `upsert_comment`, `set_status`) through `actions/gateway.py`. No other module may call ForgePort write methods.
+- MUST make HTTP requests only through `security/egress.py` (the Anthropic SDK gets its HTTP client from there); only `model/anthropic_provider.py` may import `anthropic`.
 - NEVER give the model tools, and NEVER send PR titles, PR bodies, commit messages, issues or CI logs to the model.
-- NEVER post model free text (rationale) to GitHub; outbound text comes from templates (`pipeline/report.py`).
+- Models NEVER write instruction text. They return labels, cited evidence ids and stale tokens; repairs are built by code from deterministic evidence (`pipeline/repair.py`) and checked by validator rules R1-R10.
+- NEVER post model free text (rationale, concerns) to GitHub; outbound text comes from templates (`pipeline/report.py`), with untrusted fragments rendered as code spans.
 - NEVER add code paths for merge, approve, close, delete, label or force-push.
 - NEVER commit secrets. Secrets come from environment variables only. `.env` is git-ignored.
 - NEVER copy code or data from the ContextProof research workspace (`../Adaptive Intelligence Challenge/`). All code here is new.
-- NEVER open, extract or read `EXPECTED.md`, `manifest.json` or the files under `traps/` inside `tests/trap-pack/agentware-trap-pack.zip` before the first recorded harness run, and never copy Trap Pack text into `src/` or prompts (ADR-015). Only the harness (CPA-070) extracts `traps/`, and only the scorer (CPA-072) reads the answers, after the run.
-- Use `subprocess` with argument lists, never shell strings. Use `yaml.safe_load` only.
+- NEVER open, extract or read `EXPECTED.md`, `manifest.json` or the files under `traps/` inside `tests/trap-pack/agentware-trap-pack.zip` before the first recorded harness run, and never copy Trap Pack text into `src/` or prompts (ADR-015). Only the harness (WP-23) extracts `traps/`, and only the scorer (WP-P1c) reads the answers, after the run.
+- Live model calls only with the owner's approval: **$15 total proposed, pending explicit owner approval**; announce each live session and report cumulative spend first.
+- Use `subprocess` and git only through argument lists (git via `run_git()` in `gitutil.py`), never shell strings. Use `yaml.safe_load` only.
 
 ## Conventions
 
 - Python: snake_case, type hints everywhere, Pydantic v2 frozen models, typed errors from `domain/errors.py` with `raise ... from err`.
 - Files under 300 lines; functions under 40 lines; no magic numbers (named constants).
-- Tests mirror `src/` under `tests/unit/`; security tests in `tests/security/` named `test_sec_xx_*`.
-- Commits: conventional commits with the story id, e.g. `feat(gateway): enforce ref scope [CPA-042]`; paste the story's completion evidence in the body. Commit often: a steady history shows the code is new.
-- Update the story status in `docs/planning/USER_STORIES.md` in the completing commit.
+- CLI: `src/contextproof_agent/cli/` is a package; add a command group as a new module exposing `register(subparsers)`. HTTP routers: a new `server/<name>.py` exposing `router`.
+- Tests mirror `src/` under `tests/unit/`; security tests in `tests/security/` named `test_sec_xx_*`; `tests/integration/test_skeleton_e2e.py` must stay green.
+- Commits: conventional commits with the package id, e.g. `feat(gateway): truthful cancellation outcomes [WP-10]`; paste the package's completion evidence in the body. Commit often: a steady history shows the code is new.
+- Package branches never edit `docs/planning/USER_STORIES.md`; the merge commit on `main` updates the status row.

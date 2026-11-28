@@ -1,42 +1,32 @@
-# Handoff: independent architecture review (Claude Fable 5.2)
+# Handoff: Fable 5.2 verification of revision 2
 
 ## Your role
 
-Independent reviewer. Challenge the architecture and plan before implementation starts. Do not implement production code. Do not edit architecture docs directly: write findings to `docs/review/FABLE_REVIEW.md`; the architect applies accepted changes with ADR entries.
+Verify that revision 2 closes the 52 findings of your first review (commit `6affc0c`). This is a verification pass, not a new review: confirm or reject each resolution. Do not edit architecture or planning documents; write results to `docs/review/FABLE_VERIFICATION.md`. Do not write code, open the Trap Pack contents or answers, or spend API credit.
 
-Time box: about 2 hours (roadmap R0 ends 2026-11-28 12:00 UTC). Freeze is 2026-11-30 18:00 UTC, so prefer findings that change outcomes over polish.
+Time box: about 60 minutes. Implementation (walking skeleton WP-01) starts when you return APPROVED or APPROVED WITH NOTES.
 
-## Read in this order
+## Inputs
 
-1. `docs/competition/JUDGING_CRITERIA.md` (verified rules and rubric) and `PROJECT_RELATIONSHIP.md`.
-2. `docs/product/PRD.md`.
-3. `docs/architecture/SYSTEM_ARCHITECTURE.md`, `ARCHITECTURE_DECISIONS.md`, `AGENT_STATE_MACHINE.md`, `API_CONTRACTS.md`, `MODEL_PROVIDER_INTERFACE.md`, `LOW_LEVEL_DESIGN.md` (especially §6, §7, §16).
-4. `docs/security/THREAT_MODEL.md`, `PROMPT_INJECTION_DEFENCE.md`, `KILL_SWITCH_DESIGN.md`.
-5. `docs/planning/DEPENDENCY_GRAPH.md`, `IMPLEMENTATION_ROADMAP.md`, then sample at least one story per epic in `docs/planning/stories/`.
+1. `docs/review/REMEDIATION_REGISTER.md`: one row per finding with status, documents changed, resolution, responsible work package, required verification test and remaining risk. It is also the binding decision sheet for revision 2.
+2. The revised documents named in each row.
+3. `docs/planning/packages/` (26 P0 work packages replacing the 42 stories) and `docs/planning/DEPENDENCY_GRAPH.md` (critical path, lanes, file ownership).
 
-Do not open the Trap Pack zip contents, `EXPECTED.md` or `manifest.json` (ADR-015).
+## Checks, in priority order
 
-## Decisions I most want challenged
+| # | Check | Pass condition |
+|---|---|---|
+| 1 | ARCH-01 replay hash | Hash input is exactly `{role, model, prompt_version, schema_version, payload}`; payload has no run, job, delivery ids, nonces or timestamps; fixture format stores the request |
+| 2 | ARCH-02 kill switch | Only child tasks are registered and cancelled; engage generation prevents double cancellation; clean-up after deregistration |
+| 3 | ARCH-03 database | No transaction spans an `await`; executor serialises; cancelled caller waits for its closure to finish before re-raising; read connection separate |
+| 4 | SECF-01 repairs | Model schemas contain no repair text; repairs are code-built token substitutions for `STALE_FACT`; R9 and R10 are deterministic and testable; decisions and semantic cases are findings only |
+| 5 | ARCH-10 | Transition table is complete and matches retry, supersede, halt and fail rules in every package that cites it |
+| 6 | STORY-01, STORY-02 | No precedence disclaimers; the twelve contradictions read consistently; skeleton gate test is a permanent merge gate (QG G2a) |
+| 7 | Remaining HIGH | ARCH-04 to ARCH-09, ARCH-11, MOD-01, MOD-02, SECF-02 to SECF-05, STORY-03, STORY-04, COMP-01, COMP-02 each traceable to a package criterion and test |
+| 8 | Feasibility | 26 packages, three lanes, revised estimates and gates fit before 2026-11-30 16:00 UTC with the stated cut lines; never-cut list intact |
+| 9 | Differentiation preserved | Five-way classification kept; semantic invalidation demo (Jest to Vitest) present; policy conflicts escalated; follow-through after merge in the demo |
+| 10 | Budget and models | One budget figure ($15 proposed, pending owner approval); runtime pair provisional pending the bake-off; verifier not treated as a security boundary |
 
-1. **Scope vs time.** 32 P0 stories, about 76 Sonnet-hours, four lanes, 57 hours to freeze. Is the P0 set too big? Which P0 could drop to P1 without losing rubric points or safety bonus?
-2. **ADR-002 / ADR-009 (no tools, templated outbound).** Does this cost Autonomy or Usefulness points ("plans, checks and finishes on its own") compared with a tool-using agent? Is the deterministic orchestration autonomous enough in the judges' eyes?
-3. **ADR-006 replay provider.** Risk of being read as "hardcoded outputs". Better alternative for a zero-cost judge path?
-4. **ADR-007 blind verifier.** Worth the cost and latency? Is "no verifier, no repair" too conservative for demo impact?
-5. **Repair validator R4 (grounding).** Will it reject too many legitimate SUPERSEDED_DECISION repairs (for example "use pnpm" where pnpm appears only in a lockfile name)?
-6. **Policy model.** Is `.contextproof/policy.yml` with substring/anchor matching sufficient? Is the POLICY_CONFLICT detection credible without reading code semantics beyond the diff?
-7. **Kill switch.** Is the grace-period approach (`CPA_ACTION_GRACE_MS`) an honest demonstration of mid-run cancellation?
-8. **Single worker, SQLite single connection.** Any concurrency hazard between ingress, worker, control watcher and SSE?
-9. **Trap Pack mapping.** Is turning every trap file into a PR (variant A) a fair "normal task" for a Developer Workflow agent, or will judges see it as dodging?
-10. **Eligibility.** Anything in the relationship disclosure that should change the plan.
+## Output format
 
-## Also check
-
-- Contradictions between documents (LLD §16 is the tie-breaker today; flag any place it conflicts with something else).
-- Any story that requires an undocumented architectural decision.
-- Missing failure modes in AGENT_STATE_MACHINE.md.
-- Security invariants (THREAT_MODEL §5) that no test covers.
-- Requirements traceability gaps (REQUIREMENTS_TRACEABILITY.md).
-
-## Output format (`docs/review/FABLE_REVIEW.md`)
-
-For each finding: id (FR-nn), severity (blocker / major / minor), document and section, the problem, the evidence, a concrete proposed change, and the rubric criterion or risk it affects. End with: overall verdict (approve / approve with changes / rework), top three changes ranked by expected score impact, and any P0 stories you recommend cutting or merging.
+For each finding id: `CONFIRMED`, `PARTIAL` (with the missing piece) or `REJECTED` (with evidence). Then any new defect introduced by revision 2 (id `R2-nn`, severity). End with a verdict: APPROVED, APPROVED WITH NOTES, or REVISIONS REQUIRED.
