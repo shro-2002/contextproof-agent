@@ -1,0 +1,183 @@
+# Data architecture
+
+## 1. Stores
+
+| Store | Location | Contents | Retention |
+|---|---|---|---|
+| SQLite database | `CPA_DB_PATH` (default `./var/contextproof.db`), WAL mode, `foreign_keys=ON`, `busy_timeout=5000` | All durable state | Kept until deleted by operator |
+| Trace files | `CPA_TRACE_DIR/<run_id>.jsonl` | Audit events of one run, same order and hashes as DB | Committed selectively (demo and Trap Pack runs) |
+| Replay fixtures | `CPA_REPLAY_DIR/{classify,verify}/<request_hash>.json` | Recorded model outputs | Committed for demo and test scenarios |
+| Local forge repos | `var/local-repos/<name>/` (git), demo repo under `examples/demo-repo/` built on demand | Sandboxed git repositories | Rebuilt by `contextproof demo init` |
+
+No personal data is stored except GitHub logins that appear in payloads (`sender.login`), which are stored only inside `deliveries.payload_json`. The webhook payload is stored to allow recovery; it is truncated to 1 MB.
+
+## 2. Schema (`src/contextproof_agent/store/schema.sql`, applied by `store/migrate.py`, version table `schema_version`)
+
+```sql
+CREATE TABLE schema_version (version INTEGER NOT NULL);
+
+CREATE TABLE deliveries (
+  delivery_id   TEXT PRIMARY KEY,                 -- X-GitHub-Delivery or local-<uuid>
+  event         TEXT NOT NULL,                    -- pull_request | push | other
+  repo          TEXT NOT NULL,                    -- owner/name
+  received_at   TEXT NOT NULL,
+  payload_json  TEXT NOT NULL,                    -- truncated to 1 MB
+  outcome       TEXT NOT NULL CHECK (outcome IN ('enqueued','duplicate','ignored','rejected')),
+  job_id        TEXT REFERENCES jobs(job_id)
+);
+
+CREATE TABLE jobs (
+  job_id          TEXT PRIMARY KEY,               -- run id, "run_" + ulid-like (time-sortable) id
+  job_key         TEXT NOT NULL UNIQUE,           -- sha256(repo|kind|pr_or_ref|head_sha)[:16]
+  repo            TEXT NOT NULL,
+  pr_number       INTEGER,
+  trigger_json    TEXT NOT NULL,                  -- serialized Trigger
+  state           TEXT NOT NULL CHECK (state IN ('QUEUED','SNAPSHOTTING','EXTRACTING','EVIDENCE','CLASSIFYING','VERIFYING','PLANNING','ACTING','REPORTING','RETRY_WAIT','DONE','FAILED','HALTED','SKIPPED','SUPERSEDED')),
+  resume_stage    TEXT,                           -- stage to re-enter from RETRY_WAIT or recovery
+  attempt         INTEGER NOT NULL DEFAULT 0,     -- attempt within current stage
+  next_attempt_at TEXT,
+  lease_owner     TEXT,
+  lease_expires_at TEXT,
+  reason_code     TEXT,
+  cost_usd        REAL NOT NULL DEFAULT 0,
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL
+);
+CREATE INDEX idx_jobs_state_next ON jobs(state, next_attempt_at);
+CREATE INDEX idx_jobs_repo_pr ON jobs(repo, pr_number, created_at);
+
+CREATE TABLE stage_results (
+  job_id      TEXT NOT NULL REFERENCES jobs(job_id),
+  stage       TEXT NOT NULL,
+  status      TEXT NOT NULL CHECK (status IN ('completed','failed')),
+  output_json TEXT NOT NULL,                      -- pydantic model_dump_json of the stage output
+  started_at  TEXT NOT NULL,
+  finished_at TEXT NOT NULL,
+  attempt     INTEGER NOT NULL,
+  PRIMARY KEY (job_id, stage)
+);
+
+CREATE TABLE model_calls (
+  call_id       TEXT PRIMARY KEY,
+  job_id        TEXT NOT NULL REFERENCES jobs(job_id),
+  role          TEXT NOT NULL CHECK (role IN ('classify','verify')),
+  provider      TEXT NOT NULL,
+  model         TEXT NOT NULL,
+  request_hash  TEXT NOT NULL,
+  input_tokens  INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  cost_usd      REAL NOT NULL DEFAULT 0,
+  outcome       TEXT NOT NULL CHECK (outcome IN ('ok','retryable_error','permanent_error','refusal','schema_error','replay_miss','budget_exceeded','cancelled')),
+  started_at    TEXT NOT NULL,
+  finished_at   TEXT
+);
+CREATE INDEX idx_model_calls_day ON model_calls(started_at);
+
+CREATE TABLE actions (
+  idempotency_key TEXT PRIMARY KEY,
+  job_id          TEXT NOT NULL REFERENCES jobs(job_id),
+  action_type     TEXT NOT NULL,
+  params_json     TEXT NOT NULL,                  -- content fields stored as sha256 + length, not raw, if > 64 KB
+  status          TEXT NOT NULL CHECK (status IN ('attempted','executed','skipped_duplicate','blocked_policy','blocked_kill_switch','failed','cancelled')),
+  detail          TEXT NOT NULL DEFAULT '',
+  forge_ref       TEXT,
+  attempted_at    TEXT NOT NULL,
+  finished_at     TEXT
+);
+
+CREATE TABLE control_state (
+  id          INTEGER PRIMARY KEY CHECK (id = 1),  -- single row
+  kill_switch TEXT NOT NULL CHECK (kill_switch IN ('engaged','released')),
+  reason      TEXT,
+  changed_at  TEXT NOT NULL,
+  changed_by  TEXT NOT NULL CHECK (changed_by IN ('operator','breaker','startup'))
+);
+-- seeded on migrate: (1, 'released', NULL, now, 'startup')
+
+CREATE TABLE audit_events (
+  seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id     TEXT,                                -- NULL for global events (kill switch, startup)
+  ts         TEXT NOT NULL,
+  actor      TEXT NOT NULL,
+  type       TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  prev_hash  TEXT NOT NULL,                       -- hash of previous event (global chain); "0"*64 for first
+  hash       TEXT NOT NULL                        -- sha256(prev_hash + "\n" + canonical_json({seq,run_id,ts,actor,type,payload}))
+);
+CREATE INDEX idx_audit_run ON audit_events(run_id, seq);
+-- Triggers forbid UPDATE and DELETE:
+CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit_events BEGIN SELECT RAISE(ABORT, 'audit_events is append-only'); END;
+CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit_events BEGIN SELECT RAISE(ABORT, 'audit_events is append-only'); END;
+
+-- Local forge (local mode only)
+CREATE TABLE local_pull_requests (
+  pr_number   INTEGER PRIMARY KEY AUTOINCREMENT,
+  repo        TEXT NOT NULL,
+  head        TEXT NOT NULL,
+  base        TEXT NOT NULL,
+  title       TEXT NOT NULL,
+  body        TEXT NOT NULL,
+  state       TEXT NOT NULL DEFAULT 'open',
+  opened_by   TEXT NOT NULL CHECK (opened_by IN ('human','agent')),
+  created_at  TEXT NOT NULL
+);
+CREATE TABLE local_comments (
+  comment_id  INTEGER PRIMARY KEY AUTOINCREMENT,
+  repo TEXT NOT NULL, pr_number INTEGER NOT NULL, marker TEXT NOT NULL, body TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (repo, pr_number, marker)
+);
+CREATE TABLE local_statuses (
+  repo TEXT NOT NULL, sha TEXT NOT NULL, context TEXT NOT NULL,
+  state TEXT NOT NULL, description TEXT NOT NULL, updated_at TEXT NOT NULL,
+  PRIMARY KEY (repo, sha, context)
+);
+```
+
+Canonical JSON for hashing: `json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)`.
+
+## 3. Write discipline
+
+- One `sqlite3.Connection` per process created with `check_same_thread=False`; all writes go through `store.db.write(fn)` holding an `asyncio.Lock` and executing in `asyncio.to_thread`. Reads may use the same connection.
+- Each stage transition is one transaction: update `jobs` + insert `stage_results` + insert audit events.
+- Audit appends compute `prev_hash` by reading the last row inside the same transaction.
+- If an audit write fails, the run fails closed (`FAILED`, `AUDIT_WRITE_FAILED`) and the breaker engages the kill switch (P1 G3; in P0 the run fails).
+
+## 4. Audit event types
+
+| Type | Actor | Payload (keys) |
+|---|---|---|
+| `system.started` / `system.stopped` | system | `version`, `mode`, `providers` |
+| `delivery.received` | system | `delivery_id`, `event`, `repo`, `outcome` |
+| `run.*` (see AGENT_STATE_MACHINE §8) | system | `run_id`, `stage`, `attempt`, `reason_code` |
+| `snapshot.taken` | system | `base_sha`, `head_sha`, `changed_files` (count), `diff_chars`, `diff_truncated`, `instruction_files` |
+| `entries.extracted` | system | `count_base`, `count_head`, `files` |
+| `evidence.collected` | system | `count`, `changed_count`, `evaluated_entries`, `capped_entries` |
+| `policy.loaded` | policy | `rules`, `valid`, `source_ref` |
+| `policy.guard_finding` | policy | `rule_id`, `entry_id`, `change` (`modified`/`deleted`) |
+| `model.request` | model | `role`, `provider`, `model`, `request_hash`, `entry_refs`, `prompt_chars` |
+| `model.response` | model | `role`, `request_hash`, `outcome`, `usage`, `output` (full parsed output, includes rationale) |
+| `model.price_unknown` | model | `model` |
+| `verdict.final` | policy | `entry_id`, `label`, `source`, `reason_code`, `cited_evidence` |
+| `repair.validated` | policy | `entry_id`, `ok`, `failed_rules` |
+| `injection.observed` | model | `entry_refs` where `untrusted_instruction_observed` was true |
+| `action.proposed` | policy | `idempotency_key`, `action_type`, params summary |
+| `action.outcome` | gateway | `ActionOutcome` |
+| `egress.blocked` | gateway | `host`, `method`, `path` (no body) |
+| `control.kill_engaged` / `control.kill_released` | operator or breaker | `reason` |
+| `budget.exceeded` | system | `scope` (`run`/`day`), `spent`, `limit` |
+
+Payloads never contain secrets (redacted by the egress layer and the audit writer: values of loaded secrets are replaced with `[REDACTED]`).
+
+## 5. Trace file format
+
+One JSON object per line, exactly the `AuditEvent` model of API_CONTRACTS §4, in `seq` order, filtered by `run_id`, plus global control events that occurred during the run window. `contextproof audit verify` checks the DB chain; the JSONL is a portable copy whose per-run continuity is checked by verifying each event's `hash` from its own fields and `prev_hash`.
+
+## 6. Data classification
+
+| Data | Classification | Handling |
+|---|---|---|
+| Repository content, diffs, PR text | Untrusted input | Never executed; redacted before model calls; quoted outbound only as instruction entries and evidence tokens |
+| Model outputs | Untrusted proposals | Schema validated; rationale stored, never posted |
+| Secrets (`GITHUB_TOKEN`, `ANTHROPIC_API_KEY`, `GITHUB_WEBHOOK_SECRET`, `CPA_ADMIN_TOKEN`) | Secret | Environment only; never logged, never in prompts, never in outbound bodies |
+| Audit and traces | Internal, shareable after review | Committed for demo runs |
