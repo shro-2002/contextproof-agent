@@ -156,6 +156,7 @@ async def test_stage_sends_batches_and_maps_refs_to_entry_ids(db):
     assert {v.label for v in output.verdicts} == {Label.VALID}
     assert len(output.usage) == 3
     assert output.degraded_reason is None
+    assert output.unclassified == {}
 
 
 async def test_stage_classifies_only_evaluated_entries(db):
@@ -209,9 +210,7 @@ async def test_halves_keep_change_facts_and_use_fresh_nonces(db):
         assert half.meta.nonce != whole.meta.nonce
 
 
-async def test_single_entry_truncation_is_insufficient_and_never_resent(db):
-    """The reason code for this one entry awaits a contract ruling."""
-
+async def test_single_entry_truncation_is_unclassified_and_never_resent(db):
     def truncate_second(request):
         refs = [entry.ref for entry in request.payload.entries]
         if "e2" in refs:
@@ -219,11 +218,24 @@ async def test_single_entry_truncation_is_insufficient_and_never_resent(db):
         return answer_all(request)
 
     provider = FakeClassifier(truncate_second)
+    entries = entries_(2)
 
-    output = await classify.run(context(db, provider, entries_(2)))
+    output = await classify.run(context(db, provider, entries))
 
     assert provider.sizes == [2, 1, 1]
-    assert [v.label for v in output.verdicts] == [Label.VALID, Label.INSUFFICIENT_EVIDENCE]
+    assert [v.entry_id for v in output.verdicts] == [entries[0].entry_id]
+    assert output.unclassified == {entries[1].entry_id: "SCHEMA_INVALID"}
+    assert output.degraded_reason == "SCHEMA_INVALID"
+
+
+async def test_model_insufficient_evidence_is_a_real_verdict(db):
+    answer = verdict("e1", label=Label.INSUFFICIENT_EVIDENCE)
+    provider = FakeClassifier(lambda request: [answer])
+
+    output = await classify.run(context(db, provider, entries_(1)))
+
+    assert [v.label for v in output.verdicts] == [Label.INSUFFICIENT_EVIDENCE]
+    assert (output.unclassified, output.degraded_reason) == ({}, None)
 
 
 async def test_long_rationale_truncated_not_error(db):
@@ -278,9 +290,8 @@ async def test_stage_level_failure_degrades_every_entry(db, error, reason):
     output = await classify.run(ctx)
 
     assert output.degraded_reason == reason
-    assert [v.entry_id for v in output.verdicts] == [e.entry_id for e in entries]
-    assert {v.label for v in output.verdicts} == {Label.INSUFFICIENT_EVIDENCE}
-    assert {(v.cited_evidence, v.stale_tokens) for v in output.verdicts} == {((), ())}
+    assert output.verdicts == ()
+    assert output.unclassified == {e.entry_id: reason for e in entries}
     assert provider.sizes == [12, 12]  # no call after the stage has degraded
     assert len(output.usage) == 1  # the answered batch was still paid for
     assert events(ctx, "model.response")[-1]["outcome"] == error.code
@@ -298,11 +309,14 @@ async def test_schema_error_repeated_once_then_succeeds(db):
 
 async def test_schema_error_twice_degrades_schema_invalid(db):
     provider = FakeClassifier(ModelSchemaError("{}"))
+    entries = entries_(2)
 
-    output = await classify.run(context(db, provider, entries_(2)))
+    output = await classify.run(context(db, provider, entries))
 
     assert len(provider.requests) == 2
     assert output.degraded_reason == "SCHEMA_INVALID"
+    assert output.verdicts == ()
+    assert output.unclassified == {e.entry_id: "SCHEMA_INVALID" for e in entries}
 
 
 @pytest.mark.parametrize(
@@ -474,11 +488,13 @@ async def test_replay_miss_degrades_model_unavailable(db, tmp_path):
     config = settings()
     run_id = await new_job(db)
     provider = MeteredProvider(ReplayProvider(tmp_path / "empty"), db, AuditLog(db), config)
+    entries = entries_(13)
 
-    output = await classify.run(context(db, provider, entries_(13), run_id=run_id, config=config))
+    output = await classify.run(context(db, provider, entries, run_id=run_id, config=config))
 
     assert output.degraded_reason == "MODEL_UNAVAILABLE"
-    assert [v.label for v in output.verdicts] == [Label.INSUFFICIENT_EVIDENCE] * 13
+    assert output.verdicts == ()
+    assert output.unclassified == {e.entry_id: "MODEL_UNAVAILABLE" for e in entries}
     assert [row["outcome"] for row in await ledger(db)] == ["replay_miss"]
 
 

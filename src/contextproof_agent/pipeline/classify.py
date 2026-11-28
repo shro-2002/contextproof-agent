@@ -21,6 +21,7 @@ from contextproof_agent.domain.models import (
     EvidenceKind,
     ExtractOutput,
     Label,
+    ModelUsage,
     Snapshot,
     Verdict,
 )
@@ -41,6 +42,8 @@ name = "CLASSIFYING"
 MODEL_TIMEOUT_S = 120
 MAX_RATIONALE_CHARS = 400
 REPLAY_LABEL_PREFIX = "replay of "
+# A single entry that still truncates, or a ref the model left out (MPI section 7).
+UNANSWERED_REASON = "SCHEMA_INVALID"
 # Failures that leave the stage unable to produce verdicts (ASM section 4.2).
 DEGRADE_REASONS: tuple[tuple[type[ModelError], str], ...] = (
     (BudgetExceeded, "BUDGET_EXCEEDED"),
@@ -154,14 +157,6 @@ def _verdict(entry_id: str, answer: ModelVerdict, evidence_ids: set[str]) -> Ver
     )
 
 
-def _unanswered(entry_id: str) -> Verdict:
-    return Verdict(
-        entry_id=entry_id, label=Label.INSUFFICIENT_EVIDENCE, confidence=0.0,
-        cited_evidence=(), stale_tokens=(), rationale=None,
-        untrusted_instruction_observed=False,
-    )  # fmt: skip
-
-
 def _answered(answers: list[Answer]) -> dict[str, ModelVerdict]:
     """First verdict per ref. A ref the request did not ask about is dropped."""
     found: dict[str, ModelVerdict] = {}
@@ -177,6 +172,31 @@ async def _audit_injection(ctx: RunContext, found: dict[str, ModelVerdict]) -> N
     flagged = [ref for ref, verdict in found.items() if verdict.untrusted_instruction_observed]
     if flagged:
         await ctx.audit.append("model", "injection.observed", {"entry_refs": flagged}, ctx.run_id)
+
+
+def _output(
+    bundle: EvidenceBundle,
+    ids: dict[str, str],
+    usage: tuple[ModelUsage, ...],
+    kept: dict[str, ModelVerdict],
+    degraded: str | None,
+) -> ClassifyStageOutput:
+    """An entry without an answer gets a reason, never a made-up verdict (API section 1.0).
+
+    A degraded stage keeps nothing: every entry takes its reason (ASM section 4.2).
+    """
+    evidence_ids = {row.evidence_id for row in bundle.evidence}
+    verdicts = tuple(
+        _verdict(entry_id, kept[ref], evidence_ids) for ref, entry_id in ids.items() if ref in kept
+    )
+    reason = degraded or UNANSWERED_REASON
+    unclassified = {entry_id: reason for ref, entry_id in ids.items() if ref not in kept}
+    return ClassifyStageOutput(
+        verdicts=verdicts,
+        usage=usage,
+        degraded_reason=reason if unclassified else None,
+        unclassified=unclassified,
+    )
 
 
 async def run(ctx: RunContext) -> ClassifyStageOutput:
@@ -199,11 +219,4 @@ async def run(ctx: RunContext) -> ClassifyStageOutput:
     usage = tuple(result.usage for _, result in answers)
     found = _answered(answers)
     await _audit_injection(ctx, found)
-    # A degraded stage judges nothing: every entry is unanswered (ASM section 4.2).
-    kept = {} if degraded else found
-    evidence_ids = {row.evidence_id for row in bundle.evidence}
-    verdicts = tuple(
-        _verdict(entry_id, kept[ref], evidence_ids) if ref in kept else _unanswered(entry_id)
-        for ref, entry_id in ids.items()
-    )
-    return ClassifyStageOutput(verdicts=verdicts, usage=usage, degraded_reason=degraded)
+    return _output(bundle, ids, usage, {} if degraded else found, degraded)

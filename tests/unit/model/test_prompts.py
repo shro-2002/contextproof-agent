@@ -7,16 +7,24 @@ import hashlib
 import json
 from collections.abc import Sequence
 
+import pytest
+
 from contextproof_agent.config import load_settings
-from contextproof_agent.domain.models import Entry, Evidence, EvidenceBundle, Snapshot
+from contextproof_agent.domain.models import (
+    ChangedFile,
+    Entry,
+    Evidence,
+    EvidenceBundle,
+    Snapshot,
+)
 from contextproof_agent.model.prompts import (
     PROMPT_VERSIONS,
     SYSTEM_PROMPT_HASHES,
     SYSTEM_PROMPTS,
     build_classify_requests,
+    build_verify_request,
     render_envelope,
 )
-from contextproof_agent.model.provider import VerifyItem, VerifyPayload, VerifyRequest
 from tests.helpers.builders import SECRET, make_snapshot, make_trigger
 
 LOADED_SECRET = "hunter2-hunter2-hunter2"
@@ -247,7 +255,7 @@ def test_key_split_across_entry_and_neighbours_is_redacted_whole():
 
 
 def test_edited_and_head_entries_excluded_from_payload():
-    """Entries and evidence only. How the diff excerpt treats them awaits a ruling (AC10)."""
+    """AC10 covers the entries and evidence fields; the diff excerpt keeps its patches."""
     kept = make_entry(1)
     edited = make_entry(2, "- Old wording of the rule.", edited_in_pr=True)
     head = make_entry(3, "- New wording of the rule.")
@@ -284,14 +292,79 @@ def test_envelope_keeps_unicode_readable():
     assert "café — naïve ✓" in render_envelope(request)
 
 
-def test_verify_request_uses_the_same_envelope():
-    ((request, _),) = build([make_entry(1)])
-    item = VerifyItem(ref="e1", entry=request.payload.entries[0])
-    payload = VerifyPayload(items=(item,), changed_files=(), diff_excerpt="")
+def verify(entries, bundle=None, snapshot=None, secrets=(), run_id="run_a"):
+    return build_verify_request(
+        snapshot or snapshot_with(),
+        entries,
+        bundle or make_bundle(entries),
+        run_id,
+        secrets=secrets,
+    )
 
-    envelope = render_envelope(VerifyRequest(meta=request.meta, payload=payload))
 
-    assert json.loads(envelope.split("\n")[1]) == payload.model_dump(mode="json")
+def test_verify_request_redacts_loaded_secrets():
+    secret_text = f"use {LOADED_SECRET}"
+    entry = make_entry(1, secret_text, line_start=1, heading_path=(secret_text,))
+    evidence = make_evidence(1, entry, subject=secret_text, detail=secret_text)
+    snapshot = snapshot_with(
+        {"AGENTS.md": f"{secret_text}\n{secret_text}\n"},
+        diff_excerpt=f"+token = {secret_text}",
+        changed_files=(ChangedFile(path=secret_text, status="renamed", previous_path=secret_text),),
+    )
+
+    request, _ = verify(
+        [entry], make_bundle([entry], [evidence]), snapshot, secrets=(LOADED_SECRET,)
+    )
+
+    sent = render_envelope(request)
+    assert LOADED_SECRET not in sent
+    assert request.payload.diff_excerpt == "+token = use [REDACTED:secret]"
+
+
+def test_verify_request_requires_the_secrets_argument():
+    entry = make_entry(1)
+
+    with pytest.raises(TypeError):
+        build_verify_request(snapshot_with(), [entry], make_bundle([entry]), "run_a")
+
+
+def test_verify_request_keeps_the_classify_refs_and_evidence():
+    entries = [make_entry(i) for i in range(1, 15)]
+    flagged = [entries[13], entries[1]]
+
+    request, ref_map = verify(flagged, make_bundle(entries))
+
+    assert ref_map == {"e2": entries[1].entry_id, "e14": entries[13].entry_id}
+    assert [item.ref for item in request.payload.items] == ["e2", "e14"]
+    assert [item.entry.ref for item in request.payload.items] == ["e2", "e14"]
+    assert [row.evidence_id for row in request.payload.items[0].entry.evidence] == ["E2"]
+
+
+def test_verify_request_carries_no_classifier_answer_or_ids():
+    request, _ = verify([make_entry(1)], run_id="run_unique_99")
+
+    sent = render_envelope(request)
+    for absent in ("label", "rationale", "confidence", "stale_tokens", "run_unique_99"):
+        assert absent not in sent
+    assert request.meta.run_id == "run_unique_99"
+    assert json.loads(sent.split("\n")[1]) == request.payload.model_dump(mode="json")
+
+
+def test_verify_request_leaves_out_entries_that_are_not_evaluated():
+    kept, edited = make_entry(1), make_entry(2, "- Old wording.", edited_in_pr=True)
+
+    request, ref_map = verify([kept, edited], make_bundle([kept]))
+
+    assert ref_map == {"e1": kept.entry_id}
+    assert edited.text not in request.payload.model_dump_json()
+
+
+@pytest.mark.parametrize("count", [0, 13])
+def test_verify_request_takes_1_to_12_entries(count):
+    entries = [make_entry(i) for i in range(1, count + 1)]
+
+    with pytest.raises(ValueError, match="1 to 12"):
+        verify(entries)
 
 
 def test_system_prompt_version_hash():

@@ -1,4 +1,4 @@
-"""Versioned system prompts, the data envelope and classify requests (LLD sections 9 and 10).
+"""Versioned system prompts, the data envelope and model requests (LLD sections 9 and 10).
 
 Models label and cite. They are never asked for instruction text (ADR-021).
 """
@@ -16,6 +16,8 @@ from contextproof_agent.model.provider import (
     ClassifyRequest,
     EntryForModel,
     RequestMeta,
+    VerifyItem,
+    VerifyPayload,
     VerifyRequest,
 )
 from contextproof_agent.model.replay_provider import PROMPT_VERSIONS
@@ -28,6 +30,7 @@ __all__ = [
     "SYSTEM_PROMPTS",
     "SYSTEM_PROMPT_HASHES",
     "build_classify_requests",
+    "build_verify_request",
     "entry_for_model",
     "new_meta",
     "render_envelope",
@@ -147,8 +150,12 @@ def _evaluated_entries(
     entries: Sequence[Entry],
     bundle: EvidenceBundle,
     secrets: Sequence[str],
+    wanted: set[str],
 ) -> list[tuple[str, EntryForModel]]:
-    """(entry id, model view) in evaluated order. Nothing else enters a payload (LLD 2.1)."""
+    """(entry id, model view) of the wanted evaluated entries; nothing else enters a payload.
+
+    Refs number the evaluated order, so one entry keeps its ref in both roles (LLD 2.1).
+    """
     by_id = {entry.entry_id: entry for entry in entries}
     sources = {
         path: _redacted_lines(text, secrets)
@@ -156,6 +163,8 @@ def _evaluated_entries(
     }
     views = []
     for number, entry_id in enumerate(bundle.evaluated_entry_ids, 1):
+        if entry_id not in wanted:
+            continue
         entry = by_id[entry_id]
         evidence = tuple(row for row in bundle.evidence if row.entry_id == entry_id)
         view = _with_context(f"e{number}", entry, sources.get(entry.file), evidence)
@@ -174,6 +183,13 @@ def _redact_tree(value: object, secrets: Sequence[str]) -> object:
     return value
 
 
+def _redacted[PayloadT: (ClassifyPayload, VerifyPayload)](
+    payload: PayloadT, secrets: Sequence[str]
+) -> PayloadT:
+    clean = _redact_tree(payload.model_dump(mode="json"), secrets)
+    return type(payload).model_validate(clean)
+
+
 def new_meta(run_id: str) -> RequestMeta:
     return RequestMeta(run_id=run_id, nonce=token_hex(NONCE_BYTES))
 
@@ -187,7 +203,8 @@ def build_classify_requests(
 ) -> list[tuple[ClassifyRequest, dict[str, str]]]:
     """Batches of at most 12 evaluated entries, each with its ref -> entry id map."""
     secrets = settings.secret_values()
-    views = _evaluated_entries(snapshot, entries, bundle, secrets)
+    wanted = set(bundle.evaluated_entry_ids)
+    views = _evaluated_entries(snapshot, entries, bundle, secrets, wanted)
     batches = []
     for start in range(0, len(views), MAX_BATCH_ENTRIES):
         batch = views[start : start + MAX_BATCH_ENTRIES]
@@ -197,12 +214,31 @@ def build_classify_requests(
             diff_excerpt=snapshot.diff_excerpt,
             diff_truncated=snapshot.diff_truncated,
         )
-        clean = _redact_tree(payload.model_dump(mode="json"), secrets)
-        request = ClassifyRequest(
-            meta=new_meta(run_id), payload=ClassifyPayload.model_validate(clean)
-        )
+        request = ClassifyRequest(meta=new_meta(run_id), payload=_redacted(payload, secrets))
         batches.append((request, {view.ref: entry_id for entry_id, view in batch}))
     return batches
+
+
+def build_verify_request(
+    snapshot: Snapshot,
+    entries: Sequence[Entry],
+    bundle: EvidenceBundle,
+    run_id: str,
+    *,
+    secrets: Sequence[str],
+) -> tuple[VerifyRequest, dict[str, str]]:
+    """One request for up to 12 entries, blind to the classifier's answer, and its ref map."""
+    wanted = {entry.entry_id for entry in entries}
+    views = _evaluated_entries(snapshot, entries, bundle, secrets, wanted)
+    if not 1 <= len(views) <= MAX_BATCH_ENTRIES:
+        raise ValueError(f"a verify request takes 1 to 12 evaluated entries, not {len(views)}")
+    payload = VerifyPayload(
+        items=tuple(VerifyItem(ref=view.ref, entry=view) for _, view in views),
+        changed_files=snapshot.changed_files,
+        diff_excerpt=snapshot.diff_excerpt,
+    )
+    request = VerifyRequest(meta=new_meta(run_id), payload=_redacted(payload, secrets))
+    return request, {view.ref: entry_id for entry_id, view in views}
 
 
 def render_envelope(req: ClassifyRequest | VerifyRequest) -> str:
