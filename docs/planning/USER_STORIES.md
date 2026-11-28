@@ -16,14 +16,14 @@ Sizes: S 1.5 h, M 3.5 h, L 7 h of Sonnet time including tests.
 | WP-06 | Deterministic repair builder, validator R1-R10, planning | 1 Truth | P0 | L | 04, 05 | todo |
 | WP-07 | Report composer and REPORTING stage | 1 Truth | P0 | M | 01, 13 | todo |
 | WP-08 | Audit log, contiguous export, anchor, verify | 2 Runtime | P0 | M | 02, 13 | todo |
-| WP-09 | Kill switch and in-flight child-task registry | 2 Runtime | P0 | M | 02 | todo |
+| WP-09 | Kill switch and in-flight child-task registry | 2 Runtime | P0 | M | 02 | done |
 | WP-10 | Action gateway with truthful cancellation and reconciliation | 2 Runtime | P0 | L | 09, 13 | todo |
 | WP-11 | Runtime: transitions, retries, restart, supersession, rerun | 2 Runtime | P0 | L | 02, 09 | todo |
 | WP-12 | Dashboard, SSE, control API | 2 Runtime | P0 | M | 08, 09 | todo |
-| WP-13 | Egress, redaction, safe rendering | 3 Edges | P0 | M | 01 | todo |
+| WP-13 | Egress, redaction, safe rendering | 3 Edges | P0 | M | 01 | done |
 | WP-14 | LocalForge (async isolated git, plumbing commits) | 3 Edges | P0 | L | 02, 03 | todo |
-| WP-15 | Webhook ingress hardening | 3 Edges | P0 | S | 02 | todo |
-| WP-16 | Provider registry, pricing, budget, replay | 3 Edges | P0 | M | 02 | todo |
+| WP-15 | Webhook ingress hardening | 3 Edges | P0 | S | 02 | done |
+| WP-16 | Provider registry, pricing, budget, replay | 3 Edges | P0 | M | 02 | done |
 | WP-17 | Anthropic adapter (live check day one) | 3 Edges | P0 | M | 01 (probe); 13, 16 | todo |
 | WP-18 | Prompt builder and classify stage | 3 Edges | P0 | M | 16, 13 | todo |
 | WP-19 | Independent verifier | 3 Edges | P0 | S | 18 | todo |
@@ -49,6 +49,10 @@ Recorded by the merging session. All results are from `main` at `ee1511e`, 2026-
 |---|---|---|
 | WP-01 | `351ebbf`, `f7477e1`, `ee1511e` | AC1-AC8 pass; skeleton gate 6 passed; hostile-config run 28 passed; about 0.2 h against 3.5 h |
 | WP-02 | `266a6f3`, `ee1511e` | AC1-AC12 pass (AC10: no timeout logic exists until WP-11); cancellation suites 25 of 25 repeats; about 0.2 h against 3.5 h |
+| WP-09 | `28aef1f`, `dc1bfcb` | merged first; gates on main: 285 passed, G4 54; reconciliation-read bypass (ruling ec3c62d) is a follow-up required before WP-10 merges |
+| WP-13 | `7884d29`, `aef3f39`, `f8dab89`, `e09291a`, `ea4e25f` | gates on main: 744 passed, G4 378; last commit's automated review did not run, reviewed by the coordinator |
+| WP-16 | `19f8fa5`, `0f352ac`, `49395fd` | gates on main: 881 passed, G4 400; `wiring.py` conflict with WP-09 resolved at merge; stage-level degrade unverified until WP-18 |
+| WP-15 | `17c20f6`, `1a2e569`, `d7ed5b7` | gates on main: 989 passed, G4 427; AC8 moved to WP-10 AC16 |
 
 Gates on `main`: ruff clean; 180 tests passed; G4 `tests/security` 35 passed (SEC-12a, SEC-18 hostile configuration); gitleaks and token-pattern scan clean; 37 black-box probes passed; 19 of 19 removed protections caused a test failure; clean clone 180 passed. Advisory mypy: 15 findings, all gateway parameter narrowing (WP-10 AC15).
 
