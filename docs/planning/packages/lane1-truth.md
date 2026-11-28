@@ -48,7 +48,7 @@ async def run(ctx: RunContext) -> ExtractOutput      # pipeline/extract.py
 9. (ADR-024) Given a 300 KB `AGENTS.md`, then entries wholly inside the first 200 KB are returned, the straddling entry is not, `truncated=True`, the path is in `incomplete_files`, and no entry of that file is ever `VALID` by default or repairable (R2).
 10. (ADR-024) Given 21 instruction files, then the 21st is in `incomplete_files`; given a path listed in `Snapshot.oversized_files` and no other instruction file, then EXTRACTING does not produce `SKIPPED` and the run is degraded `INPUT_TOO_LARGE`.
 11. (ADR-024) Given a protected rule SEC-1 whose file is over 200 KB at head with SEC-1 inside the prefix and unchanged, then `incomplete_rule_ids` contains SEC-1 and no guard finding is produced for it; with SEC-1 deleted inside the prefix, then a `deleted` finding is still produced.
-12. Given tree paths `../x/AGENTS.md`, `-c/AGENTS.md` and `/abs/AGENTS.md`, then none is discovered.
+12. Given tree paths `../x/AGENTS.md`, `-c/AGENTS.md` and `/abs/AGENTS.md`, then none is discovered and each is listed in `incomplete_files` (ruling 2026-11-28, required before merge); given a complete file with one entry over 2,000 characters, then that file is in `incomplete_files`.
 
 **Tests:**
 - Positive: `test_discovery_rules` (AC1); `test_bullet_entry_heading_and_lines` (AC2); `test_extract_stage_builds_extract_output`; `test_normative_detection`.

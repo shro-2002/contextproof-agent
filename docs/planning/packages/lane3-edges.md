@@ -130,12 +130,12 @@ def make_forge(settings: Settings, **deps) -> ForgePort       # forge/factory.py
 5. Given a signed `push` or `issues` event, then 204.
 6. Given a non-allowlisted repo, then 403 and a delivery row with `payload_json="{}"`.
 7. Given 100 bad-signature requests within 1 s, then stderr has at most one log line for them.
-8. (ADR-024) Given attempt 1 `FAILED` after executing `create_repair_branch` and `open_pull_request`, when the same delivery is redelivered and attempt 2 reaches `DONE`, then FakeForge recorded exactly one branch creation and one PR, and the statuses carry attempt 2's values.
+8. Moved to WP-10 AC16 (ruling 2026-11-28): needs the real gateway; WP-15 may merge without it.
 
 **Tests:**
 - Positive: `test_pr_opened_enqueues` (AC1); `test_healthz_reports_kill_switch`; `test_draft_pr_processed`.
 - Negative: `test_unsigned_request_writes_nothing` (AC2, REG ARCH-15); `test_self_triggered_pr_ignored` (AC3, REG ARCH-06); `test_contextproof_named_branch_not_ignored` (AC3); `test_not_allowlisted_403` (AC6); `test_oversize_413`; `test_malformed_payload_400`.
-- Edge: `test_duplicate_delivery_202_duplicate` (AC4, non-terminal and DONE cases); `test_same_delivery_after_failed_creates_next_attempt` (AC4); `test_redelivery_attempt_limit` (AC4); `test_redelivery_retry_no_duplicate_privileged_effects` (AC8); `test_push_and_other_events_ignored` (AC5); `test_rejection_log_rate_limited` (AC7).
+- Edge: `test_duplicate_delivery_202_duplicate` (AC4, non-terminal and DONE cases); `test_same_delivery_after_failed_creates_next_attempt` (AC4); `test_redelivery_attempt_limit` (AC4);  `test_push_and_other_events_ignored` (AC5); `test_rejection_log_rate_limited` (AC7).
 
 **Required completion evidence:** pytest summary; a `curl` example with computed signature and its 202 response in the commit body.
 **Definition of done:** Global DoD; SEC-01, SEC-02 and SEC-14 ingress cases pass; skeleton test green.

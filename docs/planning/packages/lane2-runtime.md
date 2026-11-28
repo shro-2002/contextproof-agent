@@ -149,6 +149,7 @@ class ActionGateway:
 12. (R2-05) Given `create_repair_branch` with branch `contextproof/repair/feature-x`, or `files` given as a JSON list, then `blocked_policy` naming the rule.
 13. (ADR-023, mandatory) Given a crash that left a row `attempted` with `sent=1`, when the gateway runs again, then it reconciles first: effect present -> `executed` and no second forge call; effect absent -> the row is closed `failed` `RECONCILED_NO_EFFECT` (one `action.outcome`), then retaken with `sent=0` and executed once; read failure -> `cancel_outcome_unknown` and no forge call.
 14. (ADR-023, mandatory) Given a row `failed` with `sent=1` (timeout after dispatch), then the same reconcile-first rule applies before any retake; given any `sent=1` row, then the gateway never records `cancelled`, `blocked_*` or `skipped_duplicate` onto it.
+16. (moved from WP-15 AC8, ruling 2026-11-28) Given attempt 1 `FAILED` after executing `create_repair_branch` and `open_pull_request`, when the same delivery is redelivered and attempt 2 reaches `DONE`, then FakeForge recorded exactly one branch creation and one PR, and the statuses carry attempt 2's values (`test_redelivery_retry_no_duplicate_privileged_effects`). Also: reconciliation reads pass while the admission gate is closed (`test_reconcile_reads_bypass_admission_gate`).
 15. Given params with the wrong type (`pr_number` as a string, `branch` as an int), then `blocked_policy` `PARAM_TYPE`; scope validators receive narrowed `str`/`int` values (mypy-clean, no casts).
 
 **Tests:**
