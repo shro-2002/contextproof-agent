@@ -41,6 +41,7 @@ POLICY_CHANGED_NOTE = (
     "policy.yml changed in this PR; changes take effect only after merge to the default branch"
 )
 CONTENT_KEY_CHARS = 12
+STATUS_CONTEXTS = ("contextproof/memory", "contextproof/policy-guard")
 STATUS_CHARS = 140
 STATUS_PATH_CHARS = 80
 FRAGMENT_CHARS = 120
@@ -284,11 +285,12 @@ def _status_proposal(view: ReportInput, context: str, result: tuple[str, str]) -
 
 
 def compose_statuses(ctx_view: ReportInput) -> list[ActionProposal]:
-    memory = _status_proposal(ctx_view, "contextproof/memory", _memory_status(ctx_view))
+    memory_context, guard_context = STATUS_CONTEXTS
+    memory = _status_proposal(ctx_view, memory_context, _memory_status(ctx_view))
     if ctx_view.skipped:
         return [memory]
     guard = _guard_status(ctx_view)
-    return [memory, _status_proposal(ctx_view, "contextproof/policy-guard", guard)]
+    return [memory, _status_proposal(ctx_view, guard_context, guard)]
 
 
 def _fit(lines: Iterable[str], budget: int = SECTION_BUDGET) -> str:
