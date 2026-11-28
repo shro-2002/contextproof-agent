@@ -3,6 +3,7 @@
 import pytest
 
 from contextproof_agent.config import load_settings
+from contextproof_agent.domain.errors import AuditWriteError
 from contextproof_agent.domain.models import (
     ActionOutcome,
     ActionType,
@@ -82,7 +83,7 @@ def bundle(**fields) -> EvidenceBundle:
     return EvidenceBundle(**(defaults | fields))
 
 
-async def context(runtime, outputs: dict, snapshot=None) -> RunContext:
+async def unstarted_context(runtime, outputs: dict, snapshot=None) -> RunContext:
     snapshot = snapshot or make_snapshot()
     job_id, _ = await runtime.jobs.create_or_get(snapshot.trigger)
     provider = ScriptedProvider()
@@ -92,6 +93,14 @@ async def context(runtime, outputs: dict, snapshot=None) -> RunContext:
         inflight=runtime.inflight, audit=runtime.audit, verifier_independent=True,
         outputs={"SNAPSHOTTING": snapshot} | outputs,
     )  # fmt: skip
+
+
+async def context(runtime, outputs: dict, snapshot=None) -> RunContext:
+    """As the worker leaves it: `run.stage_started` is audited before a stage runs."""
+    ctx = await unstarted_context(runtime, outputs, snapshot)
+    payload = {"run_id": ctx.run_id, "stage": reporting.name, "attempt_no": ctx.attempt_no}
+    await runtime.audit.append("system", "run.stage_started", payload, ctx.run_id)
+    return ctx
 
 
 async def report(runtime, outputs: dict, snapshot=None, **ctx_fields):
@@ -138,6 +147,25 @@ async def test_reporting_executes_comment_and_statuses_via_gateway(runtime):
     assert "`AGENTS.md`:1" in body
     assert statuses[MEMORY] == ("success", "1 stale entry; repair PR #12 opened")
     assert statuses[GUARD] == ("success", "no protected rule affected")
+
+
+async def test_footer_anchor_is_the_latest_run_event_at_composition(runtime):
+    ctx = await context(runtime, full_outputs())
+    latest = await runtime.audit.anchor(ctx.run_id)
+
+    await reporting.run(ctx)
+
+    body = runtime.forge.writes[0][1]["body"]
+    assert body.rstrip().endswith(f"audit: `{latest}`")
+
+
+async def test_run_without_audit_events_posts_nothing(runtime):
+    ctx = await unstarted_context(runtime, full_outputs())
+
+    with pytest.raises(AuditWriteError):
+        await reporting.run(ctx)
+
+    assert runtime.forge.writes == []
 
 
 async def test_policy_guard_uses_effective_findings(runtime):
