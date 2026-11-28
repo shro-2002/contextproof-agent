@@ -7,7 +7,7 @@ import pytest
 
 from contextproof_agent.config import load_settings
 from contextproof_agent.domain.errors import BudgetExceeded, ConfigError, ModelPriceUnknown
-from contextproof_agent.domain.models import ExtractOutput, PolicyRule
+from contextproof_agent.domain.models import ClassifyStageOutput, ExtractOutput, PolicyRule
 from contextproof_agent.policy.guard import guard_findings
 from contextproof_agent.policy.registry import dangling_rules, incomplete_rules
 from contextproof_agent.runtime.wiring import build_runtime
@@ -28,6 +28,18 @@ def test_new_model_fields_default_empty():
     assert make_snapshot().oversized_files == ()
     fields = ExtractOutput.model_fields
     assert fields["incomplete_files"].default == fields["incomplete_rule_ids"].default == ()
+
+
+def test_classify_output_unclassified_defaults_empty_and_round_trips():
+    empty = ClassifyStageOutput(verdicts=(), usage=(), degraded_reason=None)
+    assert empty.unclassified == {}
+    degraded = ClassifyStageOutput(
+        verdicts=(),
+        usage=(),
+        degraded_reason="MODEL_UNAVAILABLE",
+        unclassified={"ent_1": "MODEL_UNAVAILABLE"},
+    )
+    assert ClassifyStageOutput.model_validate_json(degraded.model_dump_json()) == degraded
 
 
 def test_unpriced_model_is_a_budget_error():

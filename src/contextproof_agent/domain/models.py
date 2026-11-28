@@ -257,6 +257,7 @@ class ClassifyStageOutput(FrozenModel):
     verdicts: tuple[Verdict, ...]
     usage: tuple[ModelUsage, ...]
     degraded_reason: str | None
+    unclassified: dict[str, str] = {}  # entry_id -> degraded reason code
 
 
 class VerifyStageOutput(FrozenModel):
