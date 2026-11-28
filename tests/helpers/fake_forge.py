@@ -2,12 +2,14 @@
 
 import asyncio
 import hashlib
+import re
 from typing import Literal
 
 from contextproof_agent.domain.errors import ForgePermanentError
 from contextproof_agent.domain.models import ChangedFile, RepoRef, Snapshot, Trigger
 
 CONFLICT = 422
+REPAIR_HEAD = re.compile(r"contextproof/repair/pr-[0-9]{1,8}-[0-9a-f]{7}")
 
 
 class FakeForge:
@@ -34,6 +36,7 @@ class FakeForge:
         self.refs: dict[str, str] = {}
         self.commits: dict[str, tuple[tuple[str, ...], str]] = {}
         self.prs: dict[str, str] = {}
+        self.pr_head_repos: dict[str, str] = {}  # head -> repo, when not the target repo
         self.comments: dict[tuple[int, str], tuple[str, str]] = {}
         self.statuses: dict[tuple[str, str], tuple[str, str]] = {}
         self.written: dict[str, tuple[str, ...]] = {}  # commit sha -> paths it wrote
@@ -70,7 +73,13 @@ class FakeForge:
         return self.prs.get(head_branch)
 
     async def find_open_prs_by_head_prefix(self, repo: RepoRef, prefix: str) -> tuple[str, ...]:
-        return tuple(url for head, url in self.prs.items() if head.startswith(prefix))
+        return tuple(
+            url
+            for head, url in self.prs.items()
+            if head.startswith(prefix)
+            and REPAIR_HEAD.fullmatch(head)
+            and self.pr_head_repos.get(head, repo.full_name) == repo.full_name
+        )
 
     async def find_comment_by_marker(
         self, repo: RepoRef, pr_number: int, marker: str
