@@ -42,7 +42,8 @@ class EntryForModel(BaseModel):
     file: str
     heading_path: tuple[str, ...]
     text: str                # redacted (LLD §9)
-    neighbours: str          # up to 3 lines above and below at the merge base, redacted
+    neighbours: str          # up to 3 raw lines above and below at the merge base, redacted; may include text of adjacent
+                             # entries that are not evaluated (edited in the PR, capped): kept raw by ruling 2026-11-28
     normative: bool
     protected: bool
     evidence: tuple[Evidence, ...]     # ids "E1".."En", deterministic (LLD §5.2)

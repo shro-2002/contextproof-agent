@@ -250,7 +250,7 @@ The verifier labels each flagged entry without seeing the classifier's label (MO
 | (model not called, T6) | | no changed evidence | VALID | `deterministic` / `NO_CHANGED_EVIDENCE` | | |
 | VALID | not asked | any | VALID | `classifier_valid` / `CLASSIFIER_VALID`; note if `DETERMINISTIC_PATH_MISSING` | | |
 | INSUFFICIENT_EVIDENCE | not asked | | INSUFFICIENT_EVIDENCE | `classifier_valid` / `AGREED` | | |
-| any non-VALID | | a cited id missing | INSUFFICIENT_EVIDENCE | `downgraded` / `CITED_EVIDENCE_MISSING` | | |
+| any label (MPI §7, fail closed) | | a cited id missing | INSUFFICIENT_EVIDENCE | `downgraded` / `CITED_EVIDENCE_MISSING` | | |
 | any flagged | disagrees | | INSUFFICIENT_EVIDENCE | `downgraded` / `VERIFIER_DISAGREED` | | |
 | STALE_FACT / SUPERSEDED_DECISION on a protected entry | | | INSUFFICIENT_EVIDENCE | `downgraded` / `PROTECTED_ENTRY` | | yes (policy owners) |
 | STALE_FACT on an unprotected normative entry | agrees | | STALE_FACT | `classifier+verifier` / `NORMATIVE_ENTRY` | never | yes |

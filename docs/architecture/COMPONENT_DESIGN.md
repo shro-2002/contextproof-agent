@@ -51,6 +51,7 @@ One section per component: public interface, collaborators, failure behaviour, o
 ## C7. Model layer (`model/*`) - WP-16, WP-17, WP-18
 
 - See MODEL_PROVIDER_INTERFACE.md.
+- Signatures of the WP-18 package win where they differ from this list (ruling 2026-11-28): `build_classify_requests(snapshot, entries, bundle, settings, run_id)` and `build_verify_request(snapshot, entries, bundle, run_id, *, secrets)`.
 - `build_classify_requests(snapshot, entries, evidence, settings, run_id) -> (list[ClassifyRequest], ref_map: dict[str, str])` (batches of <= 12; `run_id` and nonce go into `meta` only) and `build_verify_requests(...)` (no proposed labels).
 
 ## C8. Pipeline stages (`pipeline/*`) - WP-06, WP-07, WP-18, WP-19
