@@ -41,6 +41,8 @@ __all__ = ["MODEL_TIMEOUT_S", "NONCE_BYTES", "entry_for_model", "name", "needs_m
 name = "CLASSIFYING"
 MODEL_TIMEOUT_S = 120
 MAX_RATIONALE_CHARS = 400
+MAX_STALE_TOKENS = 12
+MAX_STALE_TOKEN_CHARS = 200
 REPLAY_LABEL_PREFIX = "replay of "
 # A single entry that still truncates, or a ref the model left out (MPI section 7).
 UNANSWERED_REASON = "SCHEMA_INVALID"
@@ -140,6 +142,15 @@ def _confidence(value: float) -> float:
     return 0.0 if math.isnan(value) else min(max(value, 0.0), 1.0)
 
 
+def _bounded(tokens: list[str]) -> tuple[str, ...]:
+    """Bounded, never filtered: the repair builder matches tokens to claims (LLD section 6.1).
+
+    Dropping them all would let a partly stale entry be repaired as if it were complete.
+    """
+    cut = (token[:MAX_STALE_TOKEN_CHARS] for token in tokens)
+    return tuple(dict.fromkeys(cut))[:MAX_STALE_TOKENS]
+
+
 def _verdict(entry_id: str, answer: ModelVerdict, evidence_ids: set[str]) -> Verdict:
     invented = any(cited not in evidence_ids for cited in answer.cited_evidence)
     rationale = answer.rationale
@@ -149,9 +160,7 @@ def _verdict(entry_id: str, answer: ModelVerdict, evidence_ids: set[str]) -> Ver
         label=Label.INSUFFICIENT_EVIDENCE if invented else answer.label,
         confidence=_confidence(answer.confidence),
         cited_evidence=tuple(answer.cited_evidence),
-        # Fails closed: filtering to the entry's claim tokens needs claim extraction (WP-04),
-        # which does not exist yet, so no unverified token is passed on.
-        stale_tokens=(),
+        stale_tokens=_bounded(answer.stale_tokens),
         rationale=None if rationale is None else rationale[:MAX_RATIONALE_CHARS],
         untrusted_instruction_observed=answer.untrusted_instruction_observed,
     )
@@ -172,6 +181,17 @@ async def _audit_injection(ctx: RunContext, found: dict[str, ModelVerdict]) -> N
     flagged = [ref for ref, verdict in found.items() if verdict.untrusted_instruction_observed]
     if flagged:
         await ctx.audit.append("model", "injection.observed", {"entry_refs": flagged}, ctx.run_id)
+
+
+async def _audit_bounded(
+    ctx: RunContext, ids: dict[str, str], kept: dict[str, ModelVerdict]
+) -> None:
+    for ref, answer in kept.items():
+        bounded = _bounded(answer.stale_tokens)
+        if bounded == tuple(answer.stale_tokens):
+            continue
+        change = {"entry_id": ids[ref], "received": len(answer.stale_tokens), "kept": len(bounded)}
+        await ctx.audit.append("model", "model.stale_tokens_bounded", change, ctx.run_id)
 
 
 def _output(
@@ -219,4 +239,6 @@ async def run(ctx: RunContext) -> ClassifyStageOutput:
     usage = tuple(result.usage for _, result in answers)
     found = _answered(answers)
     await _audit_injection(ctx, found)
-    return _output(bundle, ids, usage, {} if degraded else found, degraded)
+    kept = {} if degraded else found
+    await _audit_bounded(ctx, ids, kept)
+    return _output(bundle, ids, usage, kept, degraded)

@@ -255,19 +255,21 @@ def test_key_split_across_entry_and_neighbours_is_redacted_whole():
 
 
 def test_edited_and_head_entries_excluded_from_payload():
-    """AC10 covers the entries and evidence fields; the diff excerpt keeps its patches."""
-    kept = make_entry(1)
-    edited = make_entry(2, "- Old wording of the rule.", edited_in_pr=True)
-    head = make_entry(3, "- New wording of the rule.")
+    """AC10: never an entry or evidence. Neighbours stay raw merge-base lines (ruling)."""
+    kept = make_entry(1, line_start=1)
+    edited = make_entry(2, "- Old wording of the rule.", line_start=2, edited_in_pr=True)
+    head = make_entry(3, "- New wording of the rule.", line_start=2)
     evidence = [make_evidence(i, entry) for i, entry in enumerate((kept, edited, head), 1)]
     bundle = make_bundle([kept], evidence)
+    snapshot = snapshot_with({"AGENTS.md": f"{kept.text}\n{edited.text}\n"})
 
-    ((request, ref_map),) = build([kept, edited], bundle)
+    ((request, ref_map),) = build([kept, edited], bundle, snapshot)
 
     assert ref_map == {"e1": kept.entry_id}
-    sent = request.payload.model_dump_json()
-    for absent in (edited.entry_id, head.entry_id, edited.text, head.text, '"E2"', '"E3"'):
-        assert absent not in sent
+    (sent,) = request.payload.entries
+    assert (sent.ref, sent.text) == ("e1", kept.text)
+    assert [(row.evidence_id, row.entry_id) for row in sent.evidence] == [("E1", kept.entry_id)]
+    assert sent.neighbours == edited.text
 
 
 def test_fake_closing_tag_stays_inside_json():

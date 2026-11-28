@@ -260,16 +260,44 @@ async def test_confidence_clamped(db, sent, stored):
     assert output.verdicts[0].confidence == stored
 
 
-async def test_stale_tokens_filtered(db):
-    """Fails closed until claim extraction (WP-04) exists: nothing unverified is kept."""
-    named = verdict("e1", label=Label.STALE_FACT, stale_tokens=["rm -rf /", "not/a/claim"])
+async def test_stale_tokens_bounded_not_emptied(db):
+    long = "x" * 300
+    names = [f"token-{i}" for i in range(13)]
+    sent = [long, long, names[0], *names]  # 16 values: duplicates, one too long, too many
+    named = verdict("e1", label=Label.STALE_FACT, stale_tokens=sent)
+    entries = entries_(1)
+    ctx = context(db, FakeClassifier(lambda request: [named]), entries)
+
+    output = await classify.run(ctx)
+
+    assert output.verdicts[0].stale_tokens == ("x" * 200, *names[:11])
+    assert events(ctx, "model.stale_tokens_bounded") == [
+        {"entry_id": entries[0].entry_id, "received": 16, "kept": 12}
+    ]
+    (response,) = events(ctx, "model.response")
+    assert response["output"]["verdicts"][0]["stale_tokens"] == sent
+
+
+async def test_ordinary_stale_tokens_pass_through_unchanged(db):
+    sent = ["scripts/check1.sh", "not/a/claim", "y" * 200]
+    named = verdict("e1", label=Label.STALE_FACT, stale_tokens=sent)
     ctx = context(db, FakeClassifier(lambda request: [named]), entries_(1))
 
     output = await classify.run(ctx)
 
-    assert output.verdicts[0].stale_tokens == ()
-    (response,) = events(ctx, "model.response")
-    assert response["output"]["verdicts"][0]["stale_tokens"] == ["rm -rf /", "not/a/claim"]
+    assert output.verdicts[0].stale_tokens == tuple(sent)
+    assert events(ctx, "model.stale_tokens_bounded") == []
+
+
+async def test_long_values_that_collapse_are_deduplicated_and_never_emptied(db):
+    sent = ["z" * 201, "z" * 202]
+    named = verdict("e1", label=Label.STALE_FACT, stale_tokens=sent)
+    ctx = context(db, FakeClassifier(lambda request: [named]), entries_(1))
+
+    output = await classify.run(ctx)
+
+    assert output.verdicts[0].stale_tokens == ("z" * 200,)
+    assert len(events(ctx, "model.stale_tokens_bounded")) == 1
 
 
 @pytest.mark.parametrize(
