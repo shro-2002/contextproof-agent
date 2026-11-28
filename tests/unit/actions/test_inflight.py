@@ -62,6 +62,7 @@ async def test_worker_task_never_cancelled(registry, hang):
 async def test_cancel_all_idempotent_per_generation(registry, start):
     first = await start()
     assert registry.cancel_all(1) == 1
+    registry.reopen()
     later = await start()
 
     assert registry.cancel_all(1) == 0
@@ -75,6 +76,7 @@ async def test_cancel_all_idempotent_per_generation(registry, start):
 
 async def test_cancel_all_with_nothing_pending_still_marks_generation(registry, start):
     assert registry.cancel_all(1) == 0
+    registry.reopen()
     caller = await start()
 
     assert registry.cancel_all(1) == 0
@@ -111,11 +113,12 @@ async def test_shutdown_cancel_distinct_from_kill(registry, tmp_path, start):
         assert await control.get() == before
     finally:
         db.close()
-    later = await start()
-    assert registry.cancel_all(1) == 1, "shutdown consumes no generation"
+    # ADR-024: nothing new registers after shutdown, so the later kill shows as the refusal.
+    assert registry.cancel_all(1) == 0
     with pytest.raises(ActionCancelled) as killed:
-        await later
-    assert not isinstance(killed.value, ShutdownCancelled)
+        await registry.run("model", asyncio.sleep(0))
+    assert not isinstance(killed.value, ShutdownCancelled), "shutdown consumes no generation"
+    assert killed.value.generation == 1
 
 
 async def test_child_deregistered_before_cleanup(registry, hang):

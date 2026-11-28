@@ -7,7 +7,7 @@ import pytest
 
 from contextproof_agent.actions.inflight import InFlightRegistry
 from contextproof_agent.audit.log import AuditLog
-from contextproof_agent.control.killswitch import KillSwitch
+from contextproof_agent.control.killswitch import KillSwitch, kill_state_reader
 from contextproof_agent.domain.errors import ActionCancelled, PolicyViolation
 from contextproof_agent.runtime.state_machine import RunState
 from contextproof_agent.store.control import ControlStore
@@ -19,8 +19,18 @@ from tests.helpers.store import drive
 DEADLINE_S = 5
 
 
-def build(db: Database, inflight: InFlightRegistry | None = None) -> KillSwitch:
-    return KillSwitch(ControlStore(db), inflight or InFlightRegistry(), AuditLog(db))
+def build(db: Database, registry: type[InFlightRegistry] = InFlightRegistry) -> KillSwitch:
+    store = ControlStore(db)
+    return KillSwitch(store, registry(kill_state_reader(store)), AuditLog(db))
+
+
+async def assert_admission(switch: KillSwitch, *, is_open: bool) -> None:
+    call = switch.inflight.run("model", asyncio.sleep(0, "ran"))
+    if is_open:
+        assert await call == "ran"
+        return
+    with pytest.raises(ActionCancelled):
+        await call
 
 
 @pytest.fixture
@@ -65,21 +75,20 @@ async def test_database_is_written_before_children_are_cancelled(db):
             seen.append(row)
             return super().cancel_all(generation)
 
-    await build(db, Spy()).engage("order", "operator")
+    await build(db, Spy).engage("order", "operator")
 
     assert seen == [("engaged", 1)]
 
 
-async def test_engage_twice_two_generations(switch, pending_child):
+async def test_engage_twice_two_generations(switch):
     assert await switch.engage("first", "operator") == 1
-    started_since = await pending_child(switch.inflight)
+    await assert_admission(switch, is_open=False)
 
     assert await switch.engage("second", "operator") == 2
 
     assert (await switch.control_store.get()).reason == "second"
     assert [payload["generation"] for _, _, payload in events(switch)] == [1, 2]
-    with pytest.raises(ActionCancelled):
-        await asyncio.wait_for(started_since, DEADLINE_S)
+    await assert_admission(switch, is_open=False)
 
 
 async def test_concurrent_engages_get_distinct_generations(switch):
@@ -99,8 +108,9 @@ async def test_breaker_actor_recorded(switch):
 
 
 async def test_release_audited_and_returns_state_without_cancelling(switch, pending_child):
-    await switch.engage("stop", "operator")
     survivor = await pending_child(switch.inflight)
+    # Written by another process, so the child admitted earlier is still running.
+    await switch.control_store.engage("stop", "operator")
 
     state = await switch.release("resume work", "operator")
 
@@ -113,6 +123,15 @@ async def test_release_audited_and_returns_state_without_cancelling(switch, pend
     )
     assert not survivor.done()
     survivor.cancel()
+
+
+async def test_release_reopens_admission(switch):
+    await switch.engage("stop", "operator")
+    await assert_admission(switch, is_open=False)
+
+    await switch.release("go", "operator")
+
+    await assert_admission(switch, is_open=True)
 
 
 async def test_release_does_not_resume_halted(db, switch):
@@ -210,6 +229,7 @@ async def test_audit_failure_keeps_switch_engaged_on_release(switch):
         await switch.release("resume", "operator")
 
     assert await switch.engaged()
+    await assert_admission(switch, is_open=False)
 
 
 async def test_engage_fails_loudly_if_the_transaction_was_lost(switch):

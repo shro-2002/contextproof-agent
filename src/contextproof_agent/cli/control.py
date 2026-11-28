@@ -11,7 +11,7 @@ from typing import Any
 from contextproof_agent.actions.inflight import InFlightRegistry
 from contextproof_agent.audit.log import AuditLog
 from contextproof_agent.config import load_settings
-from contextproof_agent.control.killswitch import KillSwitch
+from contextproof_agent.control.killswitch import KillSwitch, kill_state_reader
 from contextproof_agent.domain.errors import PolicyViolation
 from contextproof_agent.store.control import ControlStore
 from contextproof_agent.store.db import Database
@@ -36,7 +36,8 @@ def _run(command: Command, args: argparse.Namespace) -> int:
     try:
         db.migrate()
         audit = AuditLog(db, settings.secret_values())
-        switch = KillSwitch(ControlStore(db), InFlightRegistry(), audit)
+        store = ControlStore(db)
+        switch = KillSwitch(store, InFlightRegistry(kill_state_reader(store)), audit)
         print(asyncio.run(command(switch, args.reason)), flush=True)
     except PolicyViolation as err:
         print(f"error: {err}", file=sys.stderr)

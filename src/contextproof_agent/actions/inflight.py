@@ -1,11 +1,12 @@
-"""In-flight child-task registry (COMPONENT_DESIGN C10, ADR-019).
+"""In-flight child-task registry (COMPONENT_DESIGN C10, ADR-019, ADR-024).
 
 Only the child tasks created here are ever cancelled; the awaiting caller never is.
+No child is admitted while the kill switch is engaged or the process is shutting down.
 """
 
 import asyncio
 import contextvars
-from collections.abc import Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from typing import Any, Literal, TypeVar
 
@@ -14,6 +15,8 @@ from contextproof_agent.domain.models import FrozenModel
 
 T = TypeVar("T")
 ChildKind = Literal["forge_write", "model", "git"]
+# Reads the persistent switch: (engaged, generation).
+KillState = Callable[[], Awaitable[tuple[bool, int]]]
 
 
 class PendingCall(FrozenModel):
@@ -34,21 +37,50 @@ _ENCLOSING: contextvars.ContextVar[_Child | None] = contextvars.ContextVar(
 
 
 class InFlightRegistry:
-    def __init__(self) -> None:
+    def __init__(self, kill_state: KillState) -> None:
+        self._kill_state = kill_state
         self._children: dict[_Child, asyncio.Task[Any]] = {}
-        self._generation = 0
+        self._generation = 0  # last generation `cancel_all` handled
+        self._closed_generation: int | None = None
+        self._shutting_down = False
 
     async def run(self, kind: ChildKind, coro: Coroutine[Any, Any, T], *, label: str = "") -> T:
-        """Await `coro` as a cancellable child task (directly if already inside one)."""
+        """Await `coro` as a cancellable child task (directly if already inside one).
+
+        A refused call closes `coro` unstarted and raises.
+        """
         # A task that outlived its child inherits the variable but is no longer covered.
         if _ENCLOSING.get() in self._children:
             return await coro
+        handled_before = self._generation
+        try:
+            engaged, generation = await self._kill_state()
+        except BaseException:
+            coro.close()  # an unknown switch state admits nothing
+            raise
+        if engaged:
+            self._closed_generation = generation
+        # Linearisation point: no `await` from this check until the child is registered.
+        if refusal := self._refusal(kind, handled_before):
+            coro.close()
+            raise refusal
         child = _Child(kind, label)
         context = contextvars.copy_context()
         context.run(_ENCLOSING.set, child)
         task = asyncio.create_task(coro, context=context)
         self._children[child] = task
         return await self._join(child, task)
+
+    def _refusal(self, kind: ChildKind, handled_before: int) -> ActionCancelled | None:
+        """Why a call may not start. A kill outranks shutdown: its run must not resume."""
+        if self._closed_generation is not None:
+            return ActionCancelled(kind, self._closed_generation)
+        # A kill handled during the state read counts even if the gate has since reopened.
+        if self._generation != handled_before:
+            return ActionCancelled(kind, self._generation)
+        if self._shutting_down:
+            return ShutdownCancelled(kind, self._generation)
+        return None
 
     async def _join(self, child: _Child, task: asyncio.Task[T]) -> T:
         caller = asyncio.current_task()
@@ -68,13 +100,18 @@ class InFlightRegistry:
         return result
 
     def cancel_all(self, generation: int) -> int:
-        """Cancel every child for a kill-switch generation, once per generation."""
+        """Close admission and cancel every child, once per kill-switch generation."""
         if generation <= self._generation:
             return 0
-        self._generation = generation
+        self._generation = self._closed_generation = generation
         return self._cancel(ActionCancelled)
 
+    def reopen(self) -> None:
+        """Admit calls again after a release. Shutdown is never undone."""
+        self._closed_generation = None
+
     def cancel_all_for_shutdown(self) -> int:
+        self._shutting_down = True
         return self._cancel(ShutdownCancelled)
 
     def pending(self) -> list[PendingCall]:

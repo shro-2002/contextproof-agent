@@ -25,9 +25,16 @@ class ControlWatcher:
         self._seen = 0
 
     async def poll_once(self) -> int:
-        """Cancel children for a newly engaged generation; return how many were cancelled."""
+        """Cancel children for a newly engaged generation; return how many were cancelled.
+
+        A released switch reopens admission, which is how a CLI resume reaches this process.
+        """
         state = await self._control.get()
-        if state.kill_switch != "engaged" or state.generation <= self._seen:
+        if state.kill_switch == "released":
+            # Safe even if stale: the registry re-reads the switch for every call.
+            self._inflight.reopen()
+            return 0
+        if state.generation <= self._seen:
             return 0
         self._seen = state.generation
         return self._inflight.cancel_all(state.generation)

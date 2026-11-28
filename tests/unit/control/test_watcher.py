@@ -61,14 +61,30 @@ async def test_poll_cancels_once_per_generation(db, inflight, pending_child):
     await store.engage("stop", "operator")
 
     assert await watcher.poll_once() == 1
-    later = await pending_child(inflight)
     assert await watcher.poll_once() == 0
+    await store.release("go", "operator")
+    assert await watcher.poll_once() == 0
+    later = await pending_child(inflight)
     await store.engage("stop again", "operator")
     assert await watcher.poll_once() == 1
 
     for caller in (first, later):
         with pytest.raises(ActionCancelled):
             await caller
+
+
+async def test_released_read_reopens_admission_after_a_cli_resume(db, inflight):
+    other_process = ControlStore(db)
+    watcher = ControlWatcher(ControlStore(db), inflight)
+    await other_process.engage("stop", "operator")
+    await watcher.poll_once()
+    await other_process.release("go", "operator")
+    with pytest.raises(ActionCancelled):  # the gate stays closed until the watcher looks
+        await inflight.run("model", asyncio.sleep(0))
+
+    await watcher.poll_once()
+
+    assert await inflight.run("model", asyncio.sleep(0, "ran")) == "ran"
 
 
 async def test_in_process_engage_then_watcher_cancels_once(db, inflight, pending_child):
@@ -103,8 +119,8 @@ async def test_watcher_survives_a_read_failure(db, inflight, caplog, pending_chi
             return await super().get()
 
     store = Flaky(db)
-    await store.engage("stop", "operator")
     caller = await pending_child(inflight)
+    await store.engage("stop", "operator")
 
     async with Running(ControlWatcher(store, inflight, FAST_POLL_S)):
         with pytest.raises(ActionCancelled):

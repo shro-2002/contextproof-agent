@@ -1,21 +1,24 @@
-"""SEC-11 kill switch, the WP-09 parts: b, d, f, g, h, i, l (SECURITY_TEST_PLAN).
+"""SEC-11 kill switch, the WP-09 parts: d, f, g, i, l and admission; b and h are in `_cli`.
 
 a and c arrive with WP-12, e and k with WP-10, j with WP-P1a, m with WP-14, n with WP-21.
 """
 
 import asyncio
+import inspect
+import os
+import sys
 
 import pytest
 
-from contextproof_agent.cli import main
+from contextproof_agent.actions.inflight import InFlightRegistry
+from contextproof_agent.audit.log import AuditLog
 from contextproof_agent.config import load_settings
+from contextproof_agent.control.killswitch import KillSwitch, kill_state_reader
 from contextproof_agent.control.watcher import ControlWatcher
 from contextproof_agent.domain.errors import ActionCancelled
 from contextproof_agent.domain.models import ActionProposal, ActionType
 from contextproof_agent.runtime.state_machine import RunState
 from contextproof_agent.runtime.wiring import Runtime, build_runtime
-from contextproof_agent.store.control import ControlStore
-from contextproof_agent.store.db import Database
 from tests.helpers.builders import HEAD_SHA, SECRET, make_snapshot, make_trigger
 from tests.helpers.fake_forge import FakeForge
 from tests.helpers.scripted_provider import ScriptedProvider
@@ -23,7 +26,8 @@ from tests.helpers.store import drive
 
 DEADLINE_S = 5
 CANCEL_BOUND_S = 1.0
-USAGE_EXIT = 2
+SUBPROCESS_DEADLINE_S = 15
+CLI = "import sys; from contextproof_agent.cli import main; sys.exit(main(sys.argv[1:]))"
 
 
 class Gate(asyncio.Event):
@@ -158,58 +162,120 @@ async def test_sec_11l_api_engage_and_watcher_give_one_cancellation(runtime):
         await asyncio.wait_for(call, CANCEL_BOUND_S)
 
 
-@pytest.fixture
-def cli_db(tmp_path, monkeypatch):
-    path = tmp_path / "cli.db"
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CPA_DB_PATH", str(path))
-    monkeypatch.setenv("CPA_MODE", "local")
-    return path
+class Body:
+    """Stands for a model call; `started` is set by its first line."""
+
+    def __init__(self) -> None:
+        self.started = False
+        self.coro = self._run()
+
+    async def _run(self) -> str:
+        self.started = True
+        return "ran"
 
 
-def stored_state(path):
-    async def read():
-        db = Database(path)
-        try:
-            return await ControlStore(db).get()
-        finally:
-            db.close()
-
-    return asyncio.run(read())
+async def assert_refused(inflight: InFlightRegistry) -> None:
+    body = Body()
+    with pytest.raises(ActionCancelled):
+        await inflight.run("model", body.coro)
+    assert not body.started and inspect.getcoroutinestate(body.coro) == "CORO_CLOSED"
+    assert inflight.pending() == []
 
 
-def test_sec_11h_cli_kill_with_server_stopped(cli_db, capsys):
-    assert main(["kill", "--reason", "x"]) == 0
+async def test_admission_refused_while_engaged_body_never_runs(runtime):
+    job_id, _ = await runtime.jobs.create_or_get(make_trigger())
+    await runtime.killswitch.engage("stop", "operator")
 
-    state = stored_state(cli_db)
-    assert (state.kill_switch, state.generation, state.reason) == ("engaged", 1, "x")
-    assert state.changed_by == "operator"
-    assert "engaged (generation 1)" in capsys.readouterr().out
-
-
-def test_sec_11b_cli_resume_releases(cli_db, capsys):
-    main(["kill", "--reason", "stop"])
-
-    assert main(["resume", "--reason", "go"]) == 0
-
-    state = stored_state(cli_db)
-    assert (state.kill_switch, state.generation, state.reason) == ("released", 1, "go")
-    assert "halted runs stay halted" in capsys.readouterr().out
+    await assert_refused(runtime.inflight)
+    with pytest.raises(ActionCancelled):
+        await runtime.gateway.execute(job_id, status_proposal())
+    assert runtime.forge.writes == []
 
 
-@pytest.mark.parametrize("command", ["kill", "resume"])
-@pytest.mark.parametrize("reason", ["", "x" * 201])
-def test_sec_11_cli_rejects_bad_reason_without_changing_state(cli_db, capsys, command, reason):
-    main(["kill", "--reason", "original"])
+async def test_engage_between_state_read_and_registration_refused(runtime):
+    read, proceed = asyncio.Event(), asyncio.Event()
+    real_read = kill_state_reader(runtime.control)
 
-    assert main([command, "--reason", reason]) == USAGE_EXIT
+    async def held_read() -> tuple[bool, int]:
+        state = await real_read()
+        read.set()
+        await proceed.wait()
+        return state
 
-    state = stored_state(cli_db)
-    assert (state.kill_switch, state.generation, state.reason) == ("engaged", 1, "original")
-    assert "1 to 200" in capsys.readouterr().err
+    inflight = InFlightRegistry(held_read)
+    switch = KillSwitch(runtime.control, inflight, AuditLog(runtime.db))
+    body = Body()
+    call = asyncio.create_task(inflight.run("model", body.coro))
+    await asyncio.wait_for(read.wait(), DEADLINE_S)  # it saw "released"
+
+    await switch.engage("in the window", "operator")
+    proceed.set()
+
+    with pytest.raises(ActionCancelled):
+        await asyncio.wait_for(call, DEADLINE_S)
+    assert not body.started and inflight.pending() == []
 
 
-@pytest.mark.parametrize("command", ["kill", "resume"])
-def test_sec_11_cli_requires_a_reason(cli_db, command):
-    assert main([command]) == USAGE_EXIT
-    assert not cli_db.exists()
+async def cli_kill(runtime: Runtime, cwd) -> None:
+    env = os.environ | {"CPA_DB_PATH": str(runtime.settings.db_path), "CPA_MODE": "local"}
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", CLI, "kill", "--reason", "other process",
+        cwd=cwd, env=env, stdout=asyncio.subprocess.DEVNULL,
+    )  # fmt: skip
+    assert await asyncio.wait_for(process.wait(), SUBPROCESS_DEADLINE_S) == 0
+
+
+async def test_cross_process_kill_refuses_new_and_cancels_registered(runtime, tmp_path):
+    started = asyncio.Event()
+
+    async def hang() -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    registered = asyncio.create_task(runtime.inflight.run("model", hang()))
+    await asyncio.wait_for(started.wait(), DEADLINE_S)
+    await cli_kill(runtime, tmp_path)
+
+    body = Body()  # no watcher has ticked yet
+    with pytest.raises(ActionCancelled):
+        await runtime.inflight.run("model", body.coro)
+    assert not body.started and not registered.done()
+
+    assert await ControlWatcher(runtime.control, runtime.inflight).poll_once() == 1
+    with pytest.raises(ActionCancelled):
+        await asyncio.wait_for(registered, CANCEL_BOUND_S)
+
+
+async def test_release_reopens_and_restart_closes_admission(tmp_path):
+    first = boot(tmp_path)
+    await first.killswitch.engage("stop", "operator")
+    await assert_refused(first.inflight)
+    await first.killswitch.release("go", "operator")
+    assert await first.inflight.run("model", Body().coro) == "ran"
+    await first.killswitch.engage("stop before restart", "operator")
+    first.close()
+
+    second = boot(tmp_path)
+    try:
+        await assert_refused(second.inflight)  # before any watcher tick
+        # Released behind the process's back: only the startup close still refuses.
+        await second.control.release("cli resume", "operator")
+        await assert_refused(second.inflight)
+        await ControlWatcher(second.control, second.inflight).poll_once()
+        assert await second.inflight.run("model", Body().coro) == "ran"
+        assert asyncio.current_task().cancelling() == 0
+    finally:
+        second.close()
+
+
+def test_startup_close_needs_no_running_loop(tmp_path):
+    first = boot(tmp_path)
+    asyncio.run(first.killswitch.engage("stop", "operator"))
+    first.close()
+
+    second = boot(tmp_path)
+    try:
+        asyncio.run(second.control.release("cli resume", "operator"))
+        asyncio.run(assert_refused(second.inflight))
+    finally:
+        second.close()

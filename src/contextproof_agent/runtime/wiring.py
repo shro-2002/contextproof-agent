@@ -6,7 +6,11 @@ from contextproof_agent.actions.gateway import ActionGateway
 from contextproof_agent.actions.inflight import InFlightRegistry
 from contextproof_agent.audit.log import AuditLog
 from contextproof_agent.config import Settings
-from contextproof_agent.control.killswitch import KillSwitch
+from contextproof_agent.control.killswitch import (
+    KillSwitch,
+    close_admission_at_startup,
+    kill_state_reader,
+)
 from contextproof_agent.domain.errors import ConfigError
 from contextproof_agent.forge.base import ForgePort
 from contextproof_agent.model.provider import ModelProvider
@@ -60,8 +64,9 @@ def build_runtime(
     db = Database(settings.db_path)
     db.migrate()
     audit = AuditLog(db, settings.secret_values())
-    inflight = InFlightRegistry()
     actions, control = ActionStore(db), ControlStore(db)
+    inflight = InFlightRegistry(kill_state_reader(control))
+    close_admission_at_startup(control, inflight)
     killswitch = KillSwitch(control, inflight, audit)
     gateway = ActionGateway(forge, actions, control, audit, settings, inflight)
     independent = (settings.classifier_provider, settings.classifier_model) != (

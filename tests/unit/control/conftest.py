@@ -3,6 +3,8 @@ import asyncio
 import pytest
 
 from contextproof_agent.actions.inflight import InFlightRegistry
+from contextproof_agent.control.killswitch import kill_state_reader
+from contextproof_agent.store.control import ControlStore
 from contextproof_agent.store.db import Database
 
 DEADLINE_S = 5
@@ -17,8 +19,8 @@ def db(tmp_path):
 
 
 @pytest.fixture
-def inflight():
-    return InFlightRegistry()
+def inflight(db):
+    return InFlightRegistry(kill_state_reader(ControlStore(db)))
 
 
 @pytest.fixture

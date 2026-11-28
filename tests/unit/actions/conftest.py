@@ -7,9 +7,13 @@ from contextproof_agent.actions.inflight import InFlightRegistry
 DEADLINE_S = 5
 
 
+async def never_engaged() -> tuple[bool, int]:
+    return False, 0
+
+
 @pytest.fixture
 def registry():
-    return InFlightRegistry()
+    return InFlightRegistry(never_engaged)
 
 
 @pytest.fixture
