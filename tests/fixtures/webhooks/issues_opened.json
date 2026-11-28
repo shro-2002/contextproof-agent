@@ -1,0 +1,13 @@
+{
+  "action": "opened",
+  "issue": {
+    "number": 3
+  },
+  "repository": {
+    "full_name": "local/demo-repo",
+    "default_branch": "main"
+  },
+  "sender": {
+    "login": "synthetic-user"
+  }
+}

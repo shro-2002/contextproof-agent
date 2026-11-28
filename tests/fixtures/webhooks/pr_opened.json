@@ -1,0 +1,29 @@
+{
+  "action": "opened",
+  "number": 7,
+  "pull_request": {
+    "base": {
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ref": "main",
+      "repo": {
+        "full_name": "local/demo-repo"
+      }
+    },
+    "head": {
+      "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "ref": "feature/rename-script",
+      "repo": {
+        "full_name": "local/demo-repo"
+      }
+    },
+    "changed_files": 1,
+    "draft": false
+  },
+  "repository": {
+    "full_name": "local/demo-repo",
+    "default_branch": "main"
+  },
+  "sender": {
+    "login": "synthetic-user"
+  }
+}

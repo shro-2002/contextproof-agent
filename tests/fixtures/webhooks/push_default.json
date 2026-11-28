@@ -1,0 +1,12 @@
+{
+  "ref": "refs/heads/main",
+  "before": "cccccccccccccccccccccccccccccccccccccccc",
+  "after": "dddddddddddddddddddddddddddddddddddddddd",
+  "repository": {
+    "full_name": "local/demo-repo",
+    "default_branch": "main"
+  },
+  "sender": {
+    "login": "synthetic-user"
+  }
+}

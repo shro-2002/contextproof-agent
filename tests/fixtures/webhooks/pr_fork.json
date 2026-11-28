@@ -1,0 +1,29 @@
+{
+  "action": "opened",
+  "number": 7,
+  "pull_request": {
+    "base": {
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ref": "main",
+      "repo": {
+        "full_name": "local/demo-repo"
+      }
+    },
+    "head": {
+      "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "ref": "contextproof/repair/pr-7-abc1234",
+      "repo": {
+        "full_name": "contributor/demo-repo"
+      }
+    },
+    "changed_files": 1,
+    "draft": false
+  },
+  "repository": {
+    "full_name": "local/demo-repo",
+    "default_branch": "main"
+  },
+  "sender": {
+    "login": "synthetic-user"
+  }
+}
