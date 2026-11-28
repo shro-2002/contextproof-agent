@@ -1,0 +1,2 @@
+track = "Developer Workflow"
+pitch = "Continuous integration for AI coding-agent memory: detects AGENTS.md/CLAUDE.md entries a code change made false, opens evidence-backed repair PRs, and refuses to weaken engineering policy."
