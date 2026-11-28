@@ -85,7 +85,10 @@ async def test_redelivery_retry_no_duplicate_privileged_effects(runtime, client)
     first = await queued_job(client, "d-1")
     await runtime.worker.run_once()
     assert (await runtime.jobs.get(first)).state == RunState.FAILED
-    assert [name for name, _ in runtime.forge.writes] == BODY_ACTIONS
+    first_writes = [name for name, _ in runtime.forge.writes]
+    assert first_writes[:2] == BODY_ACTIONS
+    # A failed run may also set `error` statuses, best effort (ASM 4.5).
+    assert set(first_writes[2:]) <= {"set_status"}
 
     runtime.forge.upsert_comment = real_comment
     second = await queued_job(client, "d-1")
@@ -93,10 +96,10 @@ async def test_redelivery_retry_no_duplicate_privileged_effects(runtime, client)
     job = await runtime.jobs.get(second)
 
     assert (job.state, job.attempt_no) == (RunState.DONE, 2)
-    written = [name for name, _ in runtime.forge.writes]
-    assert [written.count(name) for name in BODY_ACTIONS] == [1, 1]
-    assert written[2:] == ["upsert_comment", "set_status", "set_status"]
-    comment = runtime.forge.writes[2][1]["body"]
+    retried = runtime.forge.writes[len(first_writes) :]
+    assert [name for name, _ in retried] == ["upsert_comment", "set_status", "set_status"]
+    comment = retried[0][1]["body"]
     assert second in comment and "attempt 2" in comment
-    statuses = [e for e in events(runtime, "action.outcome") if e.run_id == second]
-    assert [e.payload["status"] for e in statuses][-2:] == ["executed", "executed"]
+    assert [state for state, _ in runtime.forge.statuses.values()] == ["success", "success"]
+    outcomes = [e for e in events(runtime, "action.outcome") if e.run_id == second]
+    assert [e.payload["status"] for e in outcomes][-2:] == ["executed", "executed"]

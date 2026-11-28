@@ -226,6 +226,29 @@ async def test_every_outcome_audited(tmp_path):
     assert len(r.statuses()) == len(r.events("action.proposed")) == 5
 
 
+async def test_a_later_attempt_skips_create_once_actions(tmp_path):
+    """LLD 8: branch and pull request keys do not change between attempts."""
+    async with rig(tmp_path) as r:
+        first = r.run_id
+        created = await r.execute(branch_proposal())
+        for state in (RunState.EVIDENCE, RunState.FAILED):
+            await r.runtime.jobs.transition(first, state)
+        r.run_id = await r.runtime.jobs.create_next_attempt(first)
+        snapshot = await r.forge.snapshot(r.trigger, max_diff_chars=1)
+        await r.runtime.jobs.transition(r.run_id, RunState.SNAPSHOTTING)
+        await r.runtime.jobs.transition(
+            r.run_id, RunState.EXTRACTING, stage="SNAPSHOTTING", output=snapshot
+        )
+        again = await r.execute(branch_proposal(files={"AGENTS.md": AGENTS}))
+        pull = await r.execute(pull_proposal())
+        row = await r.row(branch_proposal())
+
+    assert (again.status, again.forge_ref) == ("skipped_duplicate", created.forge_ref)
+    assert pull.status == "executed", "the branch an earlier attempt created is accepted"
+    assert row.job_id == first
+    assert r.written() == ["create_repair_branch", "open_pull_request"]
+
+
 @pytest.mark.parametrize("build", ALL_ACTIONS)
 async def test_kill_switch_blocks_before_call(tmp_path, build):
     async with rig(tmp_path) as r:
