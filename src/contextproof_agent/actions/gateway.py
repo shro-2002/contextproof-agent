@@ -24,6 +24,7 @@ from contextproof_agent.domain.models import (
     ActionProposal,
     ActionStatus,
     ActionType,
+    PlanOutput,
     RepoRef,
     Snapshot,
     Trigger,
@@ -141,8 +142,8 @@ class ActionGateway:
         require(used < ACTION_CAPS[proposal.action_type], "CAP_EXCEEDED")
         params = scope.parse_params(proposal)
         snapshot = await self._jobs.stage_output(job.job_id, "SNAPSHOTTING", Snapshot)
-        head_files = snapshot.instruction_files_head if snapshot else None
-        scope.check_scope(params, job.trigger, head_files)
+        plan = await self._jobs.stage_output(job.job_id, "PLANNING", PlanOutput)
+        scope.check_scope(params, job.trigger, snapshot, plan)
         _scan(params, self._settings.secret_values())
         require(row is None or row.action_type == proposal.action_type, "KEY_REUSED")
         return params
