@@ -17,8 +17,8 @@ Sizes: S 1.5 h, M 3.5 h, L 7 h of Sonnet time including tests.
 | WP-07 | Report composer and REPORTING stage | 1 Truth | P0 | M | 01, 13 | done |
 | WP-08 | Audit log, contiguous export, anchor, verify | 2 Runtime | P0 | M | 02, 13 | done |
 | WP-09 | Kill switch and in-flight child-task registry | 2 Runtime | P0 | M | 02 | done |
-| WP-10 | Action gateway with truthful cancellation and reconciliation | 2 Runtime | P0 | L | 09, 13 | todo |
-| WP-11 | Runtime: transitions, retries, restart, supersession, rerun | 2 Runtime | P0 | L | 02, 09 | todo |
+| WP-10 | Action gateway with truthful cancellation and reconciliation | 2 Runtime | P0 | L | 09, 13 | done |
+| WP-11 | Runtime: transitions, retries, restart, supersession, rerun | 2 Runtime | P0 | L | 02, 09 | done |
 | WP-12 | Dashboard, SSE, control API | 2 Runtime | P0 | M | 08, 09 | todo |
 | WP-13 | Egress, redaction, safe rendering | 3 Edges | P0 | M | 01 | done |
 | WP-14 | LocalForge (async isolated git, plumbing commits) | 3 Edges | P0 | L | 02, 03 | todo |
@@ -59,6 +59,9 @@ Recorded by the merging session. All results are from `main` at `ee1511e`, 2026-
 | WP-07 | `8258639`..`b0615b6` | gates on main: 1308 passed, G4 495 |
 | WP-18 | up to `71ec044` | gates on main: 1391 passed, G4 505; NaN cost checkpoint reload open (WP-17 area) |
 | WP-03 follow-up | `a0078d2` | cbd99e1 items 4-6; gates on main: 1406 passed; 60 s timeout enforcement is WP-11; entry limit awaits ruling |
+| WP-10 | `3ddfff1`..`ed0140f` | merged with WP-11; AC1-AC19; gates on main: 1665 passed, G4 576 |
+| WP-11 | `a0ba8fc`..`177fc27` | AC1-AC11 (AC12 moved to WP-21 AC8); evidence and planning stubs hold placeholders that WP-04 and WP-06 must replace; no real forge or model exercised |
+| WP-03, WP-16 follow-ups | `f7a2bdb`, `f638dc5` | ruling d3c1b71; gates on main: 1702 passed, G4 577 |
 
 Gates on `main`: ruff clean; 180 tests passed; G4 `tests/security` 35 passed (SEC-12a, SEC-18 hostile configuration); gitleaks and token-pattern scan clean; 37 black-box probes passed; 19 of 19 removed protections caused a test failure; clean clone 180 passed. Advisory mypy: 15 findings, all gateway parameter narrowing (WP-10 AC15).
 
