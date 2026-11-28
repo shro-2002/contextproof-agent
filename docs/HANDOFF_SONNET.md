@@ -55,7 +55,7 @@ Models never write instruction text: they return labels, cited evidence ids and 
 
 ## Budget (live Claude use)
 
-- **$15 total proposed, pending explicit owner approval** (OWN-3), for all live use: WP-17 probe, WP-24 bake-off, recording sessions, WP-23 Trap Pack run, WP-22 live smoke, WP-25 video takes.
+- **$15 total, approved by the owner on 2026-11-28** (OWN-3), for all live use: WP-17 probe, WP-24 bake-off, recording sessions, WP-23 Trap Pack run, WP-22 live smoke, WP-25 video takes.
 - No live call before the owner approves the cap. Announce each live session to the owner first.
 - Before each live session report cumulative spend with `contextproof spend` (sums `model_calls.cost_usd` across the databases used); stop at the cap. The per-run cap ($0.50) stays; a recording process may raise `CPA_MAX_DAILY_COST_USD` for itself only.
 - Prompt versions and evidence format are frozen before the first recording; recorded fixtures are never edited by hand.

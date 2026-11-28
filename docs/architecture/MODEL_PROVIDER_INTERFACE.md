@@ -169,7 +169,7 @@ Unknown model id: cost computed as 0.0 **and** a `model.price_unknown` audit eve
 - Missing fixture -> `ReplayMiss`. No fuzzy matching, no defaults.
 - Usage cost 0.0. Replay runs are labelled "replay of <recorded_model>" in the dashboard, the comment footer and the trace (`test_replay_runs_labelled`). The demo video and `traces/live/` come from live runs only.
 - Fixtures are written by `AnthropicProvider` in record mode (`CPA_RECORD_REPLAY=1`) after a successful live call. Recorded fixtures are never edited by hand.
-- Live spend: **$15 total proposed, pending explicit owner approval** (owner task OWN-3) for all live Claude use during the hackathon. Prompt version and evidence format are frozen before the first recording; two recording cycles are budgeted; recording uses the cheapest pair that passes the bake-off. Before each live session, report cumulative spend (`SELECT ROUND(SUM(cost_usd),2) FROM model_calls` plus earlier databases). A recording process may raise `CPA_MAX_DAILY_COST_USD` for itself only; the per-run cap stays.
+- Live spend: **$15 total, approved by the owner on 2026-11-28** (owner task OWN-3) for all live Claude use during the hackathon. Prompt version and evidence format are frozen before the first recording; two recording cycles are budgeted; recording uses the cheapest pair that passes the bake-off. Before each live session, report cumulative spend (`SELECT ROUND(SUM(cost_usd),2) FROM model_calls` plus earlier databases). A recording process may raise `CPA_MAX_DAILY_COST_USD` for itself only; the per-run cap stays.
 
 ### 5.3 Future ContextProof model adapter (deferred, not implemented)
 

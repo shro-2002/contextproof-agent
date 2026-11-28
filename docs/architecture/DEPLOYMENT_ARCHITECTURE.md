@@ -73,7 +73,7 @@ make demo        # = uv run contextproof demo run
 
 - Throughput: one run at a time; a run makes one classify call per batch of 12 entries (plus a split on truncation), one verify call per batch of flagged entries, and no model call when nothing changed; under 60 GitHub API calls. Target trigger-to-PR <= 60 s live.
 - GitHub rate limits: 5,000 requests per hour for a PAT; a run uses < 60.
-- Model cost: bounded by `CPA_MAX_RUN_COST_USD` (default $0.50) and `CPA_MAX_DAILY_COST_USD` ($5.00). Hackathon live spend: $15 total proposed, pending owner approval (MODEL_PROVIDER_INTERFACE §5.2).
+- Model cost: bounded by `CPA_MAX_RUN_COST_USD` (default $0.50) and `CPA_MAX_DAILY_COST_USD` ($5.00). Hackathon live spend: $15 total, approved by the owner on 2026-11-28 (MODEL_PROVIDER_INTERFACE §5.2).
 
 ## 6. Repository files, backup and reset
 

@@ -80,7 +80,7 @@ P1 (only after all P0): WP-P1a breakers (045), WP-P1b CLI `tail`/`status` (062),
 | MOD-03 | MEDIUM | RESOLVED_IN_SPEC | MPI §2 (`VerifyItem`); LLD §7; ADR-007; SAFETY | Verifier labels flagged entries itself (no proposed label, no rationale); agreement computed in code. Verifier is a quality control against random error, never a security boundary. | WP-19 | `test_verifier_request_has_no_proposed_label` | Correlated errors; validator is the safety control |
 | MOD-04 | MEDIUM | RESOLVED_IN_SPEC | ASM §4; LLD §6, §7 | (a) No model call when no evaluated entry has changed evidence or a touched token: all `VALID`, source `deterministic`. (b) Repairs are built by code from evidence in all paths, so a model outage still yields deterministic substitution repairs for entries whose stale tokens have `PATH_RENAMED`, `SCRIPT_RENAMED` or changed `VERSION_DECLARED` evidence. | WP-06, WP-18 | AT-07: fixtures removed, rename branch still gets a repair PR | None |
 | MOD-05 | MEDIUM | RESOLVED_IN_SPEC | MPI §5.1 | Sonnet role: server-side fallback `fallbacks: "default"` (beta `server-side-fallback-2026-07-01`), answering model recorded. Haiku role (no server fallback): on refusal retry once with the classifier model. | WP-17 | `test_refusal_then_fallback_recorded` | Persistent refusal degrades the run (reported) |
-| MOD-06 | MEDIUM | RESOLVED_IN_SPEC | LLD §16 item 23; TASK_BREAKDOWN §4; CLAUDE.md; HANDOFF_SONNET | One number: **$15 total proposed, pending explicit owner approval** (supersedes the earlier $25 note). Prompt version and evidence format frozen before the first recording; two recording cycles budgeted; record with the cheapest pair that passes the bake-off. | WP-24, owner task OWN-3 | Spend ledger reported before each live session | Re-records after late changes; freeze rule |
+| MOD-06 | MEDIUM | RESOLVED_IN_SPEC | LLD §16 item 23; TASK_BREAKDOWN §4; CLAUDE.md; HANDOFF_SONNET | One number: **$15 total, approved by the owner on 2026-11-28** (supersedes the earlier $25 note). Prompt version and evidence format frozen before the first recording; two recording cycles budgeted; record with the cheapest pair that passes the bake-off. | WP-24, owner task OWN-3 | Spend ledger reported before each live session | Re-records after late changes; freeze rule |
 | MOD-07 | MEDIUM | RESOLVED_IN_SPEC | MPI §5.1; CD C12; TM §5 inv. 5 | Anthropic SDK client built with `http_client=` from the egress module (allowlist transport). | WP-13, WP-17 | `test_sdk_client_uses_egress_transport` | None |
 | MOD-08 | MEDIUM | RESOLVED_IN_SPEC | MPI §5.2; DATA §4 | Fixtures store the redacted request payload with the response; `model.request` audit events carry the redacted payload. | WP-16, WP-08 | `test_fixture_contains_request_payload` | Payload size; bounded by diff limit |
 | SECF-01 | CRITICAL | RESOLVED_IN_SPEC | LLD §6 (R9, R10), §7; MPI §2 (no `repair_text`); PID; TM T04, T05; ADR-021 | Models never write instruction text. They output label, cited evidence and `stale_tokens`. Repairs are built by `build_substitution_repair()` from deterministic evidence only, for `STALE_FACT` only. R9: outside claim tokens, repair equals original after whitespace normalisation. R10: every replaced token has `changed=true` evidence and the replacement is the evidence's head value (rename target, renamed script, head version). `SUPERSEDED_DECISION` and semantic `STALE_FACT` without a deterministic replacement become findings with a human-review recommendation; no edit. | WP-06, WP-04, WP-18 | SEC-04 extended (four rejected repair shapes: added sentence, marker word, unchanged-evidence swap, head-only token for a still-present token) | Choosing a wrong but existing replacement is impossible without evidence; residual is a rename the evidence misreads, visible as a one-token diff |
@@ -117,7 +117,7 @@ P1 (only after all P0): WP-P1a breakers (045), WP-P1b CLI `tail`/`status` (062),
 |---|---|---|
 | OWN-1 | Save the organiser eligibility message (screenshot or link) to `docs/competition/eligibility-answer.*` | Before submission |
 | OWN-2 | Create sandbox repository, fine-grained token, ruleset (`main` and `contextproof/**`), try `gh webhook forward` once | Nov 28, during skeleton |
-| OWN-3 | Approve the live spend cap ($15 proposed) and set `ANTHROPIC_API_KEY` in your own shell | Before Gate V2 |
+| OWN-3 | Live spend cap approved ($15 total, 2026-11-28) and set `ANTHROPIC_API_KEY` in your own shell | Before Gate V2 |
 | OWN-4 | Confirm runtime model availability on the account (Sonnet 5.5, Haiku 5.5) | WP-17 day one |
 | OWN-5 | Register every team member; make the repository public at T-2h | Nov 30 |
 
@@ -147,11 +147,11 @@ P1 (only after all P0): WP-P1a breakers (045), WP-P1b CLI `tail`/`status` (062),
 | Competition deliverables | Pass (spec) | Live GitHub run (WP-22) and video (WP-25) P0 and never cut; judge path, Trap results, AGENT.md, SAFETY.md mapped in RTM |
 | Broken links, precedence clauses, stale ids | Pass | No broken `.md` links; no "§16 wins"; no CPA ids outside the mapping table; no `$25` |
 
-Verdict: **READY FOR FABLE VERIFICATION.** Implementation may start when Fable returns APPROVED or APPROVED WITH NOTES and the owner settles §6 items 1 and 2.
+Verdict: **READY FOR FABLE VERIFICATION.** Implementation may start when Fable returns APPROVED or APPROVED WITH NOTES and the owner settles §6 item 2 (item 1 done).
 
 ## 6. Owner decisions outstanding
 
-1. Approve the $15 live spend cap (needed Nov 28 for the WP-17 probe) and set `ANTHROPIC_API_KEY` in your own shell (OWN-3). Note: this replaces the earlier $25 approval.
+1. ~~Approve the live spend cap~~ **Done 2026-11-28: $15 total approved** (replaces the earlier $25). Still to do: set `ANTHROPIC_API_KEY` in your own shell (OWN-3).
 2. How many concurrent Sonnet sessions to run (one per lane, or two per lane overnight). Decides which cut lines apply.
 3. Archive the organiser's eligibility message (OWN-1).
 4. Create the sandbox repository, token and rulesets (OWN-2); confirm model availability (OWN-4).

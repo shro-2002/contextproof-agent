@@ -26,7 +26,7 @@ Every stage, model call (with its redacted request), policy decision and action 
 
 ## Spend and blast radius
 
-Per-run cap $0.50, daily cap $5.00 (configurable); one allowlisted repository; fine-grained token on that repository only; rulesets on `main` and `contextproof/**`. Project live-API budget: $15 total, proposed and pending explicit owner approval; no API spend before approval.
+Per-run cap $0.50, daily cap $5.00 (configurable); one allowlisted repository; fine-grained token on that repository only; rulesets on `main` and `contextproof/**`. Project live-API budget: $15 total, approved by the owner on 2026-11-28; approval given; spend only within the cap.
 
 ## Residual risks
 

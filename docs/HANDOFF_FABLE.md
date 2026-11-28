@@ -25,7 +25,7 @@ Time box: about 60 minutes. Implementation (walking skeleton WP-01) starts when 
 | 7 | Remaining HIGH | ARCH-04 to ARCH-09, ARCH-11, MOD-01, MOD-02, SECF-02 to SECF-05, STORY-03, STORY-04, COMP-01, COMP-02 each traceable to a package criterion and test |
 | 8 | Feasibility | 26 packages, three lanes, revised estimates and gates fit before 2026-11-30 16:00 UTC with the stated cut lines; never-cut list intact |
 | 9 | Differentiation preserved | Five-way classification kept; semantic invalidation demo (Jest to Vitest) present; policy conflicts escalated; follow-through after merge in the demo |
-| 10 | Budget and models | One budget figure ($15 proposed, pending owner approval); runtime pair provisional pending the bake-off; verifier not treated as a security boundary |
+| 10 | Budget and models | One budget figure ($15 total, approved by the owner on 2026-11-28); runtime pair provisional pending the bake-off; verifier not treated as a security boundary |
 
 ## Output format
 

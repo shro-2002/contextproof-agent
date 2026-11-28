@@ -40,7 +40,7 @@ Capacity check: from Gate S0 (Nov 28 ~16:30) to feature stop (Nov 30 12:00) is a
 |---|---|---|---|
 | OWN-1 | Save the organiser eligibility message (screenshot or link) to `docs/competition/eligibility-answer.*` | before submission | 5 min |
 | OWN-2 | Create the sandbox repository, fine-grained token, rulesets on `main` and `contextproof/**`; try `gh webhook forward` once | Nov 28, during S0 | 30 min |
-| OWN-3 | Approve the live spend cap ($15 proposed); set `ANTHROPIC_API_KEY` in your own shell; approve or run the recording sessions (replay fixtures for the demo PRs and benign scenarios, after the bake-off picks the pair) | approval Nov 28 before the WP-17 probe; recording before V2 | 10 min + recording session |
+| OWN-3 | Live spend cap approved ($15 total, 2026-11-28); set `ANTHROPIC_API_KEY` in your own shell; approve or run the recording sessions (replay fixtures for the demo PRs and benign scenarios, after the bake-off picks the pair) | approval Nov 28 before the WP-17 probe; recording before V2 | 10 min + recording session |
 | OWN-4 | Confirm runtime model availability on the account (Sonnet 5.5, Haiku 5.5); the WP-17 probe reports it | WP-17 day one | 5 min |
 | OWN-5 | Register every team member; make the repository public at T-2h | Nov 30 | 15 min |
 
@@ -48,7 +48,7 @@ Other owner time: gate reviews (about 10 minutes each), video recording (WP-25, 
 
 ## 5. Live spend plan (estimates, not measurements)
 
-Cap: **$15 total proposed, pending explicit owner approval**. Report cumulative spend with `contextproof spend` before every live session; stop at the cap.
+Cap: **$15 total, approved by the owner on 2026-11-28**. Report cumulative spend with `contextproof spend` before every live session; stop at the cap.
 
 | Use | Estimate |
 |---|---|
