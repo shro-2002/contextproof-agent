@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import logging
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -102,6 +103,26 @@ async def test_sec_01_unlisted_or_lookalike_repo_403_no_job(runtime, client, nam
     assert response.status_code == 403
     counts = await written(runtime)
     assert (counts["jobs"], counts["deliveries"]) == (0, 1)
+
+
+async def test_sec_01_reused_delivery_id_cannot_retry_a_delisted_repo(runtime, client):
+    """The allowlist applies to the job that would run, not only to the payload that was sent."""
+    first = (await post(client, webhook_body())).json()["data"]["job_id"]
+    await drive(runtime.jobs, first, "SNAPSHOTTING", "FAILED")
+    settings = runtime.settings.model_copy(update={"repo_allowlist": ("local/other",)})
+    narrowed = create_app(settings, replace(runtime, settings=settings))
+    other = webhook_body().replace(b"local/demo-repo", b"local/other")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=narrowed), base_url="http://127.0.0.1:8787"
+    ) as second_client:
+        response = await post(second_client, other)
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "REPO_NOT_ALLOWED"
+    counts = await written(runtime)
+    assert (counts["jobs"], counts["deliveries"]) == (1, 1)
+    assert runtime.audit.events[-1].payload["outcome"] == "rejected"
 
 
 async def test_sec_01_rejection_log_has_no_request_content(client, caplog):

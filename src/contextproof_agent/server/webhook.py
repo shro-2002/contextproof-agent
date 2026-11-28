@@ -203,15 +203,19 @@ async def _record(runtime: Runtime, delivery: Delivery, resolution: Resolution) 
     await runtime.db.write(op)
 
 
-async def _resolve(runtime: Runtime, delivery: Delivery, trigger: Trigger) -> Resolution:
-    """Job-key rules of AGENT_STATE_MACHINE section 1.3. A known delivery id keeps the job key it
-    first produced, whatever payload it now carries."""
+async def _bound_trigger(runtime: Runtime, delivery: Delivery, trigger: Trigger) -> Trigger:
+    """A known delivery id keeps the job key it first produced, whatever payload it now carries."""
     row = await runtime.db.read(
         lambda conn: conn.execute(SELECT_DELIVERY_JOB, (delivery.delivery_id,)).fetchone()
     )
-    if row:
-        known = await runtime.jobs.get(row["job_id"])
-        trigger = known.trigger.model_copy(update={"delivery_id": delivery.delivery_id})
+    if row is None:
+        return trigger
+    known = await runtime.jobs.get(row["job_id"])
+    return known.trigger.model_copy(update={"delivery_id": delivery.delivery_id})
+
+
+async def _resolve(runtime: Runtime, trigger: Trigger) -> Resolution:
+    """Job-key rules of AGENT_STATE_MACHINE section 1.3."""
     job_id, created = await runtime.jobs.create_or_get(trigger)
     if created:
         return Resolution("enqueued", job_id)
@@ -220,10 +224,23 @@ async def _resolve(runtime: Runtime, delivery: Delivery, trigger: Trigger) -> Re
     return Resolution("duplicate", job_id, job if is_exhausted else None)
 
 
+def _is_allowed(runtime: Runtime, trigger: Trigger) -> bool:
+    return trigger.repo.full_name in runtime.settings.repo_allowlist
+
+
+async def _refuse(runtime: Runtime, delivery: Delivery) -> Response:
+    """Not allowlisted: the delivery is recorded without its payload."""
+    await _record(runtime, replace(delivery, payload_json="{}"), Resolution("rejected"))
+    return _error(403, "REPO_NOT_ALLOWED", "repository is not allowlisted")
+
+
 async def _enqueue(runtime: Runtime, delivery: Delivery, trigger: Trigger) -> Response:
     """The job is stored before the delivery row, so a crash between the two is repaired by a
     redelivery (the job key absorbs it)."""
-    resolution = await _resolve(runtime, delivery, trigger)
+    trigger = await _bound_trigger(runtime, delivery, trigger)
+    if not _is_allowed(runtime, trigger):  # the job that would run, not only the payload sent
+        return await _refuse(runtime, delivery)
+    resolution = await _resolve(runtime, trigger)
     await _record(runtime, delivery, resolution)
     data = {"job_id": resolution.job_id, "duplicate": resolution.outcome == "duplicate"}
     return JSONResponse({"data": data, "error": None}, status_code=202)
@@ -269,10 +286,8 @@ async def receive(request: Request) -> Response:
     if trigger is None:
         await _record(runtime, delivery, Resolution("ignored"))
         return Response(status_code=204)
-    if trigger.repo.full_name not in runtime.settings.repo_allowlist:
-        refused = replace(delivery, payload_json="{}")
-        await _record(runtime, refused, Resolution("rejected"))
-        return _error(403, "REPO_NOT_ALLOWED", "repository is not allowlisted")
+    if not _is_allowed(runtime, trigger):
+        return await _refuse(runtime, delivery)
     # ponytail: one lock for all deliveries, so a reused delivery id cannot slip between the
     # lookup and the record. Key it by delivery id if ingress throughput ever matters.
     async with request.app.state.enqueue_lock:
