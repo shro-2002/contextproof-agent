@@ -35,6 +35,6 @@ See docs/competition/TRAP_PACK_TEST_PLAN.md. The Trap Pack run is evidence, not 
 
 ## Manual checks before submission
 
-- `git log -p | grep -E "ghp_|github_pat_|sk-ant-"` returns nothing; `gitleaks detect` (if installed) clean.
+- `git log -p | grep -nE "ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,}|sk-ant-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}"` returns nothing; `gitleaks detect` (if installed) clean.
 - Token permissions screenshot matches PERMISSION_MODEL §1 (not committed if it shows account details; describe in SAFETY.md).
 - Dashboard not reachable from another machine.

@@ -22,7 +22,7 @@ Deadline: **2026-11-30 18:00 UTC (23:30 IST)**. Target submit time: **16:00 UTC*
 - [ ] AGENT.md: architecture summary, tools and actions, permissions, track, models used (ids and roles), relationship disclosure.
 - [ ] SAFETY.md: guardrails, kill switch, monitoring, audit, residual risks.
 - [ ] `.agentware.toml`: track and pitch.
-- [ ] `.env.example` complete; no secrets anywhere: `git log -p | grep -E "ghp_|github_pat_|sk-ant-"` empty.
+- [ ] `.env.example` complete; no secrets anywhere: `git log -p | grep -nE "ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,}|sk-ant-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}"` returns nothing.
 - [ ] LICENSE present (MIT).
 - [ ] Clean-machine test: fresh clone in a new directory, follow README only, time it (< 15 min). Record the time in README.
 

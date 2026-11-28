@@ -8,7 +8,7 @@ A gate is a check that blocks merge to `main` (G1-G6) or blocks submission (G7-G
 | G2 Tests | Full unit, architecture, security and integration suites pass | `uv run pytest -q` | merge |
 | G3 Architecture rules | Gateway-only writes; egress-only `httpx`; provider-only `anthropic`; no Trap Pack text in `src/` (P1 contamination test) | part of G2 | merge |
 | G4 Security tests | SEC-01..SEC-20 for merged stories, invariant tests | `uv run pytest -q tests/security` | merge |
-| G5 Secrets | No secrets in tree or history | `git log -p \| grep -E "ghp_\|github_pat_\|sk-ant-\|AKIA"` returns nothing; `gitleaks detect` if available | merge |
+| G5 Secrets | No secrets in tree or history | `git log -p \| grep -nE "ghp_[A-Za-z0-9]{36}\|github_pat_[A-Za-z0-9_]{60,}\|sk-ant-[A-Za-z0-9_-]{20,}\|AKIA[0-9A-Z]{16}"` returns nothing (full token shapes, so the docs naming the prefixes do not match); `gitleaks detect` if available | merge |
 | G6 Contracts | Changes to API_CONTRACTS, MODEL_PROVIDER_INTERFACE, DATA_ARCHITECTURE or LLD come with an ADR entry | review checklist | merge |
 | G7 Release acceptance | ACCEPTANCE_TEST_PLAN §1-§2 pass; PERMISSION_MODEL §6 checklist done | `uv run pytest -q && uv run contextproof benign run && uv run contextproof demo run` | submission |
 | G8 Packaging | SUBMISSION_CHECKLIST complete; clean-machine time recorded; video linked; repo public | manual | submission |
