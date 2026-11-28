@@ -147,7 +147,7 @@ On `FAILED`, the worker makes a best-effort `set_status(error)` on both contexts
 
 | Action | Reconciliation read | Effect present -> | Effect absent -> |
 |---|---|---|---|
-| `create_repair_branch` | `get_ref_sha(branch)` and the commit's parent and tree | `executed` if parent is `base_sha` and tree equals the planned tree; any other commit -> `FAILED` (`BRANCH_CONFLICT`), no overwrite | re-execute |
+| `create_repair_branch` | `get_ref_sha(branch)`; `get_commit(sha)` for parents; `compare_paths(base_sha, sha)`; `read_file(path, ref=sha)` per planned path (ruling 2026-11-28, replaces the tree-sha comparison, which ForgePort cannot compute) | `executed` only if **all** hold: the commit has exactly one parent and it is `base_sha`; `compare_paths` succeeded (not truncated) and its path set equals the planned `files` key set exactly, with every status `modified` (no add, remove or rename); every planned path's content at the commit equals the planned content byte for byte. Anything else, including a read failure after the ref exists, -> `FAILED` (`BRANCH_CONFLICT`), no overwrite, no PR | re-execute |
 | `open_pull_request` | `find_open_pr_by_head(branch)` | `executed` | re-execute |
 | `upsert_comment` | `find_comment_by_marker` and compare of the content id (body without its footer line, LLD §8) | `executed` if content ids equal | re-execute (upsert is safe) |
 | `set_status` | `get_status(sha, context)` | `executed` if state and description equal | re-execute (last write wins) |

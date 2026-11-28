@@ -251,6 +251,9 @@ class ForgePort(Protocol):
     async def get_pr_head_sha(self, repo: RepoRef, pr_number: int) -> str: ...
     async def get_ref_sha(self, repo: RepoRef, branch: str) -> str | None: ...
     async def get_commit(self, repo: RepoRef, sha: str) -> tuple[tuple[str, ...], str]: ...  # (parent shas, tree sha)
+    async def compare_paths(self, repo: RepoRef, base_sha: str, head_sha: str) -> tuple[tuple[ChangedFile, ...], bool]: ...
+        # (changed files without rename detection, truncated); GitHub: GET compare/{base}...{head} `files` (truncated when
+        # more than 300 files); local: `git diff --name-status -z --no-renames base head`. Used by branch reconciliation (ASM §6)
     async def find_open_pr_by_head(self, repo: RepoRef, head_branch: str) -> str | None: ...  # PR URL
     async def find_open_prs_by_head_prefix(self, repo: RepoRef, prefix: str) -> tuple[str, ...]: ...  # PR URLs
     async def find_comment_by_marker(self, repo: RepoRef, pr_number: int, marker: str) -> tuple[str, str] | None: ...  # (comment id, body)

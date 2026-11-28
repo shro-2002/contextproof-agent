@@ -28,7 +28,7 @@ src/contextproof_agent/
   policy/registry.py          # policy.yml load + entry matching (§3)
   policy/guard.py             # structural guard (§3.2)
   policy/repair_validator.py  # R1..R10 (§6.2)
-  actions/gateway.py  actions/inflight.py  actions/reconcile.py
+  actions/gateway.py  actions/scope.py  actions/inflight.py  actions/reconcile.py   # scope.py: pure API §3.2 scope validators (WP-10)
   control/killswitch.py  control/watcher.py
   security/egress.py  security/redact.py  security/outbound.py
   audit/log.py  audit/trace.py

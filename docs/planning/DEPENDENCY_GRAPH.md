@@ -117,6 +117,7 @@ Rule: every file has exactly one owner package. Only the owner edits it. WP-01 c
 | `actions/inflight.py`, `control/killswitch.py` | WP-09 | WP-01 stub |
 | `control/watcher.py`, `cli/control.py` | WP-09 | WP-09 |
 | `actions/gateway.py`, `pipeline/act.py` | WP-10 | WP-01 stub |
+| `actions/scope.py` | WP-10 | WP-10 (ruling 2026-11-28: pure scope validators split from the gateway; may not call `ForgePort` write methods) |
 | `actions/reconcile.py` | WP-10 | WP-10 |
 | `runtime/worker.py`, `runtime/wiring.py` | WP-11 | WP-01 stub; ADR-024 exception: WP-09 (admission gate: inject `kill_state`, close at startup) and WP-16 (budget guard wiring) may each make a minimal edit to `runtime/wiring.py`, coordinated by the integration coordinator |
 | `runtime/retry.py`, `cli/serve.py`, `cli/rerun.py` | WP-11 | WP-11 |
