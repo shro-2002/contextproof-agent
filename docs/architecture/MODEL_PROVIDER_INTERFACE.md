@@ -133,7 +133,13 @@ def get_provider(role: Literal["classify", "verify"], settings: Settings) -> tup
     """Returns (provider, model id). Raises ConfigError if the provider does not support the role."""
 ```
 
-Before every call the budget guard estimates cost = (prompt_chars / 4) * input_price + max_tokens * output_price. If run spend + estimate > `CPA_MAX_RUN_COST_USD` or day spend + estimate > `CPA_MAX_DAILY_COST_USD`, it raises `BudgetExceeded` (the run degrades, AGENT_STATE_MACHINE §4.2). Day spend = sum of `model_calls.cost_usd` whose `started_at` falls on the current UTC date. Actual usage is recorded in `model_calls` after each call.
+Budget admission is **fail-closed** and **reserving** (WP-16 ruling, ADR-024). For every paid call (any provider other than `replay`):
+
+1. **Price.** The model must be priced: built-in table (§4) or `CPA_EXTRA_MODEL_PRICES`. Otherwise `ModelPriceUnknown` (a subclass of `BudgetExceeded`, scope `price`) is raised **before dispatch**, a `model_calls` row with outcome `price_unknown` and cost 0 is written, and the run degrades with reason `BUDGET_EXCEEDED` (description "model price unknown: <id>"). There is no conservative fallback price for admission.
+2. **Reserve.** In one write closure (atomic under the single write executor, and across processes through `BEGIN IMMEDIATE`): estimate = (prompt_chars / 4) * input_price + max_tokens * output_price; read run spend and UTC-day spend (sum of `cost_usd` over all rows, **reservations included**); if run spend + estimate > `CPA_MAX_RUN_COST_USD` or day spend + estimate > `CPA_MAX_DAILY_COST_USD`, write outcome `budget_exceeded` and raise `BudgetExceeded`; else insert the call's row with outcome `reserved` and `cost_usd = estimate`. Concurrent or interleaved calls therefore cannot both pass on the same headroom.
+3. **Settle.** After the call the same row is updated to the final outcome and the actual cost from usage. If the answering model (server-side fallback) is not priced, the actual cost is computed at the configured price of the requested model or the estimate, whichever is higher, and `model.price_unknown` is audited; recorded cost is never 0 for a dispatched paid call. A call that raised after dispatch without usage keeps the estimate as its cost; a call refused before dispatch (kill switch, cancellation before send) is settled to 0 with outcome `cancelled`. A `reserved` row found at startup is settled to its estimate with outcome `permanent_error` (conservative).
+
+`ReplayProvider` and `ScriptedProvider` calls skip admission (cost 0) and still write a `model_calls` row. `contextproof spend` sums `cost_usd` including reservations.
 
 ## 4. Price table (`model/pricing.py`), USD per million tokens
 
@@ -145,7 +151,7 @@ Source: Anthropic model table cached 2026-11-03 in the claude-api reference. Re-
 | `claude-haiku-5-5` | 0.10 | 0.50 (prompts up to 100K tokens) | default verifier |
 | `claude-opus-5-5` | 4.00 | 20.00 | bake-off candidate only |
 
-Unknown model id: cost computed as 0.0 **and** a `model.price_unknown` audit event; the budget guard then uses the Opus price as a conservative estimate.
+Unknown model id: **not dispatchable** (§3 step 1), unless the owner adds it to `CPA_EXTRA_MODEL_PRICES` (validated at startup: model id non-empty, both prices > 0; logged and audited as `model.price_configured`). The old behaviour (cost 0.0, Opus estimate) is withdrawn: it let an unpriced model spend without being counted.
 
 ## 5. Adapters
 

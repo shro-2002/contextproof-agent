@@ -20,8 +20,8 @@ Normative for `src/contextproof_agent/runtime/state_machine.py` and `runtime/wor
 |---|---|---|---|
 | T1 | `QUEUED` | `SNAPSHOTTING` | Worker picks the job (oldest runnable first) |
 | T2 | `SNAPSHOTTING` | `EXTRACTING` | Snapshot checkpoint written |
-| T3 | `EXTRACTING` | `SKIPPED` | No instruction files at merge base or head |
-| T4 | `EXTRACTING` | `REPORTING` | `Snapshot.changeset_too_large`: guard already evaluated; degraded (`CHANGESET_TOO_LARGE`) |
+| T3 | `EXTRACTING` | `SKIPPED` | No instruction path at merge base or head, oversized ones included (§4.6) |
+| T4 | `EXTRACTING` | `REPORTING` | `Snapshot.changeset_too_large`: guard already evaluated; degraded (`CHANGESET_TOO_LARGE`). Also when every instruction file is incomplete (§4.6): degraded (`INPUT_TOO_LARGE`) |
 | T5 | `EXTRACTING` | `EVIDENCE` | Otherwise |
 | T6 | `EVIDENCE` | `PLANNING` | No evaluated entry has `changed=true` evidence or a touched token: no model call, all entries `VALID` with source `deterministic` (§4.1) |
 | T7 | `EVIDENCE` | `PLANNING` | Daily or run budget exhausted (guard 4): degraded `BUDGET_EXCEEDED` |
@@ -48,8 +48,21 @@ A terminal run is never re-entered. A later delivery with the same `job_key` (LL
 | Latest job for the key | Result |
 |---|---|
 | `DONE`, `SKIPPED`, `SUPERSEDED` | Absorbed: existing job returned, no new job |
-| `FAILED`, `HALTED` | New job with `attempt_no = previous + 1` (unique `(job_key, attempt_no)`) |
+| `FAILED`, `HALTED` | New job with `attempt_no = previous + 1` (unique `(job_key, attempt_no)`), unless `attempt_no` would exceed `CPA_MAX_ATTEMPTS_PER_JOB_KEY` (default 5): then absorbed, audited `run.attempt_limit` |
 | Non-terminal | Absorbed |
+
+Identity layers (WP-15 ruling, ADR-024). Nothing below can create a second privileged effect, because effects are bounded by action keys, not by deliveries or attempts.
+
+| Layer | Identity | Rule |
+|---|---|---|
+| Webhook delivery | `X-GitHub-Delivery` (GitHub's Redeliver button **reuses** it) | One `deliveries` row per id; a repeat updates `received_count`/`last_received_at` and points `job_id` at the attempt it resolved to. It never parses or enqueues anything by itself: it is resolved through the job key below |
+| Logical job | `job_key` = repo, PR, head sha (LLD §8) | Same key, any delivery: the table above |
+| Attempt | `(job_key, attempt_no)` = `job_id` | Created only by the table above or by `contextproof rerun` |
+| Action | Create-once keys (attempt-independent) and mutable keys (attempt and content scoped), LLD §8 | Create-once effects never repeat across attempts; mutable effects are last-write-wins |
+
+So a same-id redelivery after `FAILED`/`HALTED` retries (new attempt, 202 `duplicate:false`, new `job_id`); a same-id redelivery while the job is non-terminal, `DONE`, `SKIPPED` or `SUPERSEDED` is a duplicate (202 `duplicate:true`, existing `job_id`).
+
+Historical reruns: `contextproof rerun RUN_ID` accepts only the **latest** attempt of its `job_key` and only if it is `FAILED` or `HALTED` (otherwise exit 1 naming the latest attempt). Redelivering an old delivery for an old head sha resolves to that old `job_key`; a resulting attempt, like a rerun, re-reads the PR head at PLANNING -> ACTING (§3 guard 2b) and ends `SUPERSEDED` with no writes if the PR has moved on. Supersession, not the CLI, is what protects against acting on stale heads.
 
 `contextproof rerun RUN_ID` creates the next attempt for a `FAILED` or `HALTED` run through the same function (API_CONTRACTS §5). Create-once actions (`create_repair_branch`, `open_pull_request`) have attempt-independent keys, so an earlier attempt's branch or repair PR is skipped as a duplicate and covered by reconciliation (§6). Mutable actions (`upsert_comment`, `set_status`) have keys that include the attempt number and a content id (LLD §8), so a successful rerun overwrites the `error` statuses and comment an earlier failed attempt left.
 
@@ -107,6 +120,10 @@ Model-sourced labels need verifier agreement. Rule: **no verifier, no model-sour
 
 More than 3,000 changed files: SNAPSHOTTING still reads instruction files at merge base and head (they come from the tree, not from the changed-file list) and sets `changeset_too_large`. EXTRACTING evaluates the policy guard as usual, then the run goes to REPORTING: `policy-guard` carries the guard result, `contextproof/memory=error` ("change set too large to analyse"), and the comment says so.
 
+### 4.6 Incomplete instruction input (LLD §2.2)
+
+An instruction file over 200 KB, refused by the forge (over 1 MB) or beyond the 20-file limit makes the analysis incomplete. EXTRACTING still evaluates the guard on everything it can read. If at least one complete instruction file exists the run continues normally, but `contextproof/memory=error` ("instruction input too large to analyse: <path>") and no entry of an incomplete file is repaired. If every instruction file is incomplete, the run goes EXTRACTING -> REPORTING (T4, degraded `INPUT_TOO_LARGE`). `policy-guard` is `failure` on any proven guard finding, else `error` when a protected rule's file is incomplete. Oversized input is never `SKIPPED` and never `success`.
+
 ### 4.5 Failed runs
 
 On `FAILED`, the worker makes a best-effort `set_status(error)` on both contexts through the gateway (subject to caps; outcome audited; a failure here is logged and ignored). These writes carry their own content id, so they execute even if REPORTING had already written `success` for a context in the same attempt; the `set_status` cap of 4 covers both. A later successful attempt overwrites them (LLD §8, `test_rerun_after_failed_overwrites_error_statuses`). Not on `HALTED`: the engaged switch blocks writes. Rule (LLD §11): `success` is set only when analysis completed.
@@ -155,7 +172,7 @@ Each carries `{run_id, stage, attempt, attempt_no, reason_code?, duration_ms?}`.
 
 | Duplicate | Handling |
 |---|---|
-| Same `X-GitHub-Delivery` redelivered | `deliveries` primary key; 202 with `duplicate: true`, no new job |
+| Same `X-GitHub-Delivery` redelivered | Resolved through the job key (§1.3): latest attempt `FAILED`/`HALTED` -> next attempt (202 `duplicate:false`, attempt limit applies); otherwise 202 `duplicate:true`, no new job. Never a second `deliveries` row |
 | Different delivery, same `job_key` | §1.3: absorbed, or a new attempt after `FAILED`/`HALTED` |
 | Crash mid-ACTING or mid-REPORTING | Per-action idempotency keys plus reconciliation (§6) |
 | Second run for the same PR at a new head sha | New run. If an open repair PR for this source PR already exists (head prefix `contextproof/repair/pr-<n>-`), no second one is opened: the repair proposals get `skipped_duplicate` with detail `EXISTING_REPAIR_PR` and the comment links the existing PR (LLD §8). The single summary comment (marker `<!-- contextproof:summary -->`) is updated in place. Stale earlier repair PRs are left for humans. |

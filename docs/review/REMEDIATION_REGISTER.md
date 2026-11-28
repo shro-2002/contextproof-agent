@@ -167,6 +167,19 @@ Fable 5.2 verified revision 2 (`docs/review/FABLE_VERIFICATION.md`): 41 findings
 
 Gate S0 verdict: **S0 SPECIFICATION CONDITIONS CLEARED** (2026-11-28). The S0 implementation session's 12 further contract questions were ruled and accepted (S0_CONDITIONS_RESOLUTION §6).
 
+## 5b. Parallel-integration rulings (2026-11-28, ADR-024)
+
+Detail, documents and per-session instructions: `docs/review/INTEGRATION_RULINGS.md`.
+
+| ID | Sev | Status | Resolution | WP | Required verification test | Remaining risk |
+|---|---|---|---|---|---|---|
+| INT-1 | HIGH | RESOLVED_IN_SPEC | Whole private-key blocks redacted in PEM, OpenSSH, PGP and PuTTY forms; incomplete blocks fail closed; redaction before truncation (LLD §9). Loopback only to `127.0.0.1:<CPA_PORT>` on clients built with `loopback_port` (CD C12) | WP-13 | `test_private_key_block_formats_fully_redacted`; `test_incomplete_private_key_blocks_fail_closed`; `test_loopback_only_configured_port_when_enabled` | Other key encodings not detected |
+| INT-2 | HIGH | RESOLVED_IN_SPEC | Admission gate with a synchronous check-and-register linearisation point; `cancel_all` closes the gate first; release reopens; startup closes from the DB (CD C10, KSD §3a) | WP-09 | `test_engage_between_state_read_and_registration_refused`; `test_cross_process_kill_refuses_new_and_cancels_registered` | ≤ 250 ms window for calls registered just before a CLI kill (then cancelled) |
+| INT-3 | HIGH | RESOLVED_IN_SPEC | Unpriced models never dispatch without an owner price; atomic reservations before dispatch; dispatched paid calls never cost 0 (MPI §3, §4) | WP-16 | `test_unknown_model_fails_closed_before_dispatch`; `test_concurrent_reservations_single_admission` | Token estimate heuristic |
+| INT-4 | MEDIUM | RESOLVED_IN_SPEC | Delivery, job, attempt and action identities separated; same-id redelivery retries only a failed or halted latest attempt, within an attempt limit; `rerun` on the latest attempt only; stale heads superseded (ASM §1.3) | WP-15, WP-11, store follow-up | `test_same_delivery_after_failed_creates_next_attempt`; `test_redelivery_retry_no_duplicate_privileged_effects`; `test_rerun_only_latest_attempt` | Up to 5 attempts of budget on a persistently failing PR |
+| INT-5 | HIGH | RESOLVED_IN_SPEC | Incomplete instruction input never `VALID`, never repaired, never `SKIPPED`; `memory=error`; `policy-guard=error` when a protected rule's file is incomplete and nothing is provable (LLD §2.2, ASM §4.6) | WP-03, WP-05, WP-07, WP-11, WP-14, WP-20 | `test_sec_14_oversized_file_fails_closed`; `test_sec_14_protected_rule_in_incomplete_file_reported`; `test_incomplete_input_memory_error` | Entry cap stays a reported budget |
+| INT-6 | MEDIUM | RESOLVED_IN_SPEC | WP-03 mandatory G4 files `tests/security/test_sec_14_instruction_limits.py` and `tests/security/test_sec_18_instruction_paths.py` | WP-03 | both files present and green, no skip or xfail | None |
+
 ## 6. Owner decisions outstanding
 
 1. ~~Approve the live spend cap~~ **Done 2026-11-28: $15 total approved** (replaces the earlier $25). Still to do: set `ANTHROPIC_API_KEY` in your own shell (OWN-3).

@@ -43,7 +43,7 @@ Rules (enforced by `tests/unit/test_architecture_rules.py`, which parses imports
 
 ## 2. Instruction discovery and entry extraction (`analysis/instructions.py`)
 
-Discovery (P0): every path returned by `list_tree` (regular blobs only, API_CONTRACTS §2.1) at the merge base and at head whose basename is `AGENTS.md` or `CLAUDE.md` (any depth, case-sensitive), plus `.github/copilot-instructions.md`. Skip paths under `node_modules/`, `vendor/`, `.git/`, `third_party/`. Max 20 files, sorted path order; max 200 KB per file (larger files: first 200 KB, flagged). Other formats are P1 (WP-P1d).
+Discovery (P0): every path returned by `list_tree` (regular blobs only, API_CONTRACTS §2.1) at the merge base and at head whose basename is `AGENTS.md` or `CLAUDE.md` (any depth, case-sensitive), plus `.github/copilot-instructions.md`. Skip paths under `node_modules/`, `vendor/`, `.git/`, `third_party/`. Max 20 files, sorted path order; max 200 KB per file. Files beyond these limits are **incomplete input**, handled fail-closed by §2.2; they are never dropped silently. Other formats are P1 (WP-P1d).
 
 Parsing uses a line scanner (no markdown library):
 
@@ -57,6 +57,18 @@ Parsing uses a line scanner (no markdown library):
 8. `line_start`/`line_end` are 1-based at the version parsed.
 
 Base entries come from the **merge base** (`Snapshot.merge_base_sha`), never from the base branch tip, so changes on the base branch after the PR branched are invisible to the run (ARCH-05). They are the classification population, except for unprotected entries the PR itself edited (below). Head entries are used by the policy guard and to detect entries the PR itself changed: a base entry whose id is absent at head, in a file the PR modified, is `edited_in_pr`. A head entry whose id is absent at the merge base, in a file the PR modified, is a **new head entry** (added or reworded text).
+
+### 2.2 Incomplete instruction input (fail-closed, WP-03 ruling, ADR-024)
+
+An instruction file is **incomplete** at a version (merge base, head, or default-branch tip for policy targets) when any holds: it is over 200 KB (only the first 200 KB is parsed, and the entry that straddles the cut is discarded); the forge refused it (over 1 MB, listed in `Snapshot.oversized_files`); or it is the 21st or later instruction path in sorted order. An entry is **unevaluable** when it is longer than 2,000 characters or lies in an incomplete file beyond the parsed prefix.
+
+- `extract_entries` returns `ExtractionResult(entries, truncated, too_long)`; the EXTRACTING stage collects every incomplete path into `ExtractOutput.incomplete_files` (path list, both versions merged) and every rule whose `file` is incomplete at any version into `ExtractOutput.incomplete_rule_ids`.
+- Entries parsed completely from the prefix of an incomplete file are still classified and reported, but are **never repaired** (R2): the head-side unique block match of §6.3 cannot be proven on a file the agent has not read in full.
+- Unevaluable entries get no `VALID` verdict: `FinalVerdict(label=INSUFFICIENT_EVIDENCE, source="not_evaluated", reason_code="INPUT_TOO_LARGE")`, listed in the comment with path and lines.
+- Status: if `incomplete_files` is non-empty or any entry is `INPUT_TOO_LARGE`, analysis did not complete: `contextproof/memory=error` ("instruction input too large to analyse: <path>"), never `success` and never "no stale entries". Findings from the analysed part are still listed.
+- Policy (interface to WP-05): `guard_findings(..., incomplete_files=...)` evaluates every rule whose file is complete as usual; for a rule in `incomplete_rule_ids` it still reports any finding it can prove from the parsed prefix (`deleted`, `modified`, `context`) and otherwise reports nothing for it. `dangling_rules(..., incomplete_files=...)` never reports a rule whose file is incomplete at the default-branch tip. REPORTING sets `contextproof/policy-guard=failure` if any (effective) guard finding exists, else `error` ("protected file too large to check: <path>") if `incomplete_rule_ids` is non-empty, else the normal rules of §11.
+- `SKIPPED` (no instruction files) applies only when no instruction path exists at all; a repository whose only instruction files are oversized goes EXTRACTING -> REPORTING degraded (`INPUT_TOO_LARGE`), with the guard result (AGENT_STATE_MACHINE §4.6).
+- The entry cap (§12, 40 entries) is a deliberate budget, not incomplete input: capped entries are counted and named in the comment (`ENTRY_CAP`), never given a verdict, and do not by themselves turn `memory` to `error`.
 
 ### 2.1 Entries the PR edited (follow-through, C2)
 
@@ -210,7 +222,7 @@ A repair is accepted only if **all** rules pass. Failures are recorded as rule i
 | Rule | Check |
 |---|---|
 | R1 Label | Final label is `STALE_FACT`. |
-| R2 Not protected | `entry.protected` is false, `entry.normative` is false (§3.1; PRD F8: protected **and** normative entries are never auto-edited) and the entry is not `edited_in_pr`. |
+| R2 Not protected | `entry.protected` is false, `entry.normative` is false (§3.1; PRD F8: protected **and** normative entries are never auto-edited), the entry is not `edited_in_pr`, and its file is not in `ExtractOutput.incomplete_files` (§2.2). |
 | R3 Normative preservation | Every normative token (§3.1 regexes) in the original is present in the repair, same count or more. |
 | R4 Grounding | Every claim token (§5.1) of kinds `path`, `script`, `version` in the repair but not in the original is a head fact: path exists in the head tree, script defined at head, version equals the head-declared value. Checked from the `head_value` of the substitution's evidence (a replacement value is a head fact by construction), so PLANNING stays pure. |
 | R5 No new links or markup | Repair contains no `://`, no `www.`, no new `<` tag or comment, no `](`, no `@` followed by a word character, unless the identical substring exists in the original. |
@@ -272,7 +284,10 @@ PLANNING also computes `PlanOutput.verified_repairs` (§2.1) and `PlanOutput.eff
 
 ## 9. Redaction, outbound scanning and safe rendering (`security/`)
 
-- `redact(text) -> str` replaces with `[REDACTED:<kind>]`: exact values of loaded secrets (any length >= 8); `gh[pousr]_[A-Za-z0-9]{36,}`; `github_pat_[A-Za-z0-9_]{60,}`; `sk-ant-[A-Za-z0-9_-]{20,}`; `AKIA[0-9A-Z]{16}`; `-----BEGIN [A-Z ]*PRIVATE KEY-----`; `xox[baprs]-[A-Za-z0-9-]{10,}`. Applied to all text sent to models, all audit payload strings and fixture request payloads.
+- `redact(text) -> str` replaces with `[REDACTED:<kind>]`: exact values of loaded secrets (any length >= 8); `gh[pousr]_[A-Za-z0-9]{36,}`; `github_pat_[A-Za-z0-9_]{60,}`; `sk-ant-[A-Za-z0-9_-]{20,}`; `AKIA[0-9A-Z]{16}`; private-key **blocks** (below); `xox[baprs]-[A-Za-z0-9-]{10,}`. Applied to all text sent to models, all audit payload strings and fixture request payloads.
+  - Private keys (WP-13 ruling, ADR-024): the whole block is replaced by one `[REDACTED:private_key]`, never just its armour lines. Labels covered: `-----BEGIN <L>PRIVATE KEY-----` with `<L>` empty or one of `RSA `, `DSA `, `EC `, `ENCRYPTED `, `OPENSSH ` (PKCS#1, PKCS#8, SEC1, encrypted PKCS#8, OpenSSH `openssh-key-v1`), any other upper-case label ending ` PRIVATE KEY`, and `-----BEGIN PGP PRIVATE KEY BLOCK-----`; also PuTTY `PuTTY-User-Key-File-<n>:` files (from that line to the end of the `Private-MAC:` line). A block runs from the BEGIN marker to the first matching `-----END ...-----` marker (non-greedy, across any line separators: `\n`, `\r\n`, and the two-character escape `\n` inside JSON or YAML strings), whatever sits between (PEM headers such as `Proc-Type`/`DEK-Info`, blank lines, unified-diff prefixes `+`, `-`, space, quote characters).
+  - Incomplete blocks fail closed: a BEGIN marker with no END redacts from the marker to the end of the text; an END marker with no BEGIN redacts the END line and the contiguous run of preceding lines that look like key material (optional diff prefix, then base64 or PEM-header characters only, at least 16 characters each) back to the first line that does not.
+  - Ordering: redaction runs on the complete original string **before** any truncation, excerpting, code-span rendering or JSON encoding, so a cut can never split a key into unredacted pieces. `scan_outbound` uses the same block matcher and reports kind `private_key` for complete and incomplete blocks.
 - `scan_outbound(text) -> list[str]` returns findings using the same patterns (without replacing). The gateway blocks any action whose body, file content or description has findings. Committed traces are scanned with it too.
 - `code_span(text) -> str` renders every untrusted fragment (entry quotes, evidence subject and detail, file names, policy owners, repair original and repaired text): newlines and tabs become spaces; characters that are not printable or are Unicode format characters (category `Cf`, which includes zero-width characters) become `?`; inside a table cell `|` becomes `\|`; the result is wrapped in a backtick fence one longer than the longest backtick run inside it, padded with a space when the text starts or ends with a backtick. GitHub does not autolink, mention or render HTML inside code spans, so `#1`, `org/repo#1`, URLs, images, `<img>` and odd file names stay inert.
 - Text outside code spans comes only from templates and trusted values (trigger PR number, run id, counts, URLs returned by the forge for the agent's own objects). No zero-width joiner is inserted anywhere, and no handle is ever notified.
@@ -362,6 +377,8 @@ Pydantic model loaded from environment (and `.env` via a 20-line loader; no extr
 | egress_extra_hosts | `CPA_EGRESS_EXTRA_HOSTS` | empty | hostnames only |
 | action_grace_ms | `CPA_ACTION_GRACE_MS` | 1500 | 0..30000; cancellable wait inside the gateway before each privileged call; one value everywhere, demo included |
 | record_replay | `CPA_RECORD_REPLAY` | `0` | when `1`, the live provider writes replay fixtures |
+| max_attempts_per_job_key | `CPA_MAX_ATTEMPTS_PER_JOB_KEY` | 5 | 1..20; bounds redelivery and rerun attempts per logical job (AGENT_STATE_MACHINE §1.3) |
+| extra_model_prices | `CPA_EXTRA_MODEL_PRICES` | empty | owner-authorised JSON object `{"<model id>": [input_usd_per_mtok, output_usd_per_mtok]}`, both > 0; loaded at startup, audited `model.price_configured`; the only way to make a model outside the built-in table dispatchable (MODEL_PROVIDER_INTERFACE §4) |
 
 Not settings (never read by the server): `CPA_LIVE_TESTS=1` enables live tests; `CPA_LIVE_HUMAN_TOKEN` is read only by `scripts/live_smoke.py` to open a PR as a human would.
 

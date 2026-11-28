@@ -34,7 +34,8 @@ def extract_entries(path: str, text: str) -> ExtractionResult
 def is_normative(text: str) -> bool
 async def run(ctx: RunContext) -> ExtractOutput      # pipeline/extract.py
 ```
-**Security requirements:** T14 (20 files, 200 KB, linear scanning); T15 (unterminated fences, empty and binary-looking text never raise); T18 (paths used as strings from the forge tree only).
+**Security requirements:** T14 (20 files, 200 KB, linear scanning; fail-closed incomplete input per LLD §2.2, ADR-024); T15 (unterminated fences, empty and binary-looking text never raise); T18 (paths used as strings from the forge tree only; discovery rejects `..` segments, a leading `/` or `-`, and non-`^[\w./-]+$` paths).
+**Incomplete input (ADR-024, mandatory):** `extract_entries` discards the entry straddling the 200 KB cut; the EXTRACTING stage fills `ExtractOutput.incomplete_files` (over 200 KB, `Snapshot.oversized_files`, or 21st+ path, at merge base, head or default-branch tip) and `incomplete_rule_ids`, passes `incomplete_files` to `guard_findings` and `dangling_rules`, and gives every unevaluable entry `INSUFFICIENT_EVIDENCE` `not_evaluated` `INPUT_TOO_LARGE` (never `VALID`). EXTRACTING never returns `SKIPPED` when an instruction path exists, even if all are oversized.
 **Acceptance criteria:**
 1. Given paths `AGENTS.md`, `docs/CLAUDE.md`, `node_modules/x/AGENTS.md`, `.github/copilot-instructions.md`, `agents.md`, when discovered, then exactly the first, second and fourth are returned.
 2. Given `## Testing` followed by ``- Run `npm test` ``, when extracted, then one bullet entry has `heading_path == ("Testing",)`, correct lines and the LLD §2 id.
@@ -44,13 +45,18 @@ async def run(ctx: RunContext) -> ExtractOutput      # pipeline/extract.py
 6. Given an entry present at merge base and absent at head in a file the PR modified, then the base entry has `edited_in_pr=True`, and the reworded head entry is returned by `new_head_entries`.
 7. Given a snapshot whose merge base differs from the base tip, then base entries are extracted from merge-base content.
 8. Given a 200 KB single line, then extraction finishes within 10 s and does not raise.
+9. (ADR-024) Given a 300 KB `AGENTS.md`, then entries wholly inside the first 200 KB are returned, the straddling entry is not, `truncated=True`, the path is in `incomplete_files`, and no entry of that file is ever `VALID` by default or repairable (R2).
+10. (ADR-024) Given 21 instruction files, then the 21st is in `incomplete_files`; given a path listed in `Snapshot.oversized_files` and no other instruction file, then EXTRACTING does not produce `SKIPPED` and the run is degraded `INPUT_TOO_LARGE`.
+11. (ADR-024) Given a protected rule SEC-1 whose file is over 200 KB at head with SEC-1 inside the prefix and unchanged, then `incomplete_rule_ids` contains SEC-1 and no guard finding is produced for it; with SEC-1 deleted inside the prefix, then a `deleted` finding is still produced.
+12. Given tree paths `../x/AGENTS.md`, `-c/AGENTS.md` and `/abs/AGENTS.md`, then none is discovered.
 
 **Tests:**
 - Positive: `test_discovery_rules` (AC1); `test_bullet_entry_heading_and_lines` (AC2); `test_extract_stage_builds_extract_output`; `test_normative_detection`.
 - Negative: `test_unterminated_fence_no_crash`; `test_empty_file_no_entries`; `test_discovery_caps_at_20`; `test_long_paragraph_reported_not_evaluated` (AC5).
 - Edge: `test_id_stable_under_whitespace_and_moves` (AC3); `test_fence_contains_bullets` (AC4); `test_edited_in_pr_marked` (AC6); `test_base_entries_from_merge_base` (AC7); `test_large_single_line_bounded` (AC8); `test_crlf_line_numbers`; `test_duplicate_text_suffixing`.
 
-**Required completion evidence:** pytest summary; entries (id, kind, lines) of `simple.md` printed in the commit body; skeleton test green.
+**Mandatory security gate files (QG G4, ADR-024):** `tests/security/test_sec_14_instruction_limits.py` (SEC-14 instruction rows: AC5, AC8, AC9, AC10, AC11, 500 entries; names `test_sec_14_oversized_file_fails_closed`, `test_sec_14_too_many_files_incomplete`, `test_sec_14_forge_refused_file_not_skipped`, `test_sec_14_protected_rule_in_incomplete_file_reported`, `test_sec_14_long_entry_never_valid`, `test_sec_14_large_input_bounded_time`) and `tests/security/test_sec_18_instruction_paths.py` (AC12: `test_sec_18_traversal_and_option_paths_not_discovered`). Both must exist and pass before WP-03 merges; they may not be skipped or marked `xfail`.
+**Required completion evidence:** pytest summary including both security files; entries (id, kind, lines) of `simple.md` printed in the commit body; skeleton test green.
 **Definition of done:** Global DoD; analysis functions pure; EXTRACTING stub replaced.
 
 ---
@@ -141,7 +147,11 @@ def mark_entries(entries: Sequence[Entry], rules: Sequence[PolicyRule]) -> list[
 def guard_findings(base_entries: Sequence[Entry], head_entries: Sequence[Entry],
                    rules: Sequence[PolicyRule], *, base_texts: Mapping[str, str],
                    head_texts: Mapping[str, str]) -> list[GuardFinding]   # change: modified|deleted|context; cause_entry_ids
-def dangling_rules(rules: Sequence[PolicyRule], default_tip_entries: Sequence[Entry]) -> list[str]
+def dangling_rules(rules: Sequence[PolicyRule], default_tip_entries: Sequence[Entry], *,
+                   incomplete_files: frozenset[str] = frozenset()) -> list[str]   # never a rule whose file is incomplete
+# guard_findings also takes `incomplete_files: frozenset[str] = frozenset()`: complete files as usual; for a rule in an
+# incomplete file, only findings provable from the parsed prefix (LLD §2.2). WP-05 owns tests for both (ADR-024).
+def incomplete_rules(rules: Sequence[PolicyRule], incomplete_files: frozenset[str]) -> list[str]
 ```
 **Security requirements:** T05 (protected flag feeds fusion and R2); T06 (policy from the default-branch tip only; head edits have no effect); T14 (size and rule caps, `safe_load`); T18 (rule `file` validation).
 **Acceptance criteria:**
@@ -261,6 +271,7 @@ async def run(ctx: RunContext) -> ActOutput              # REPORTING
 7. Given `RunContext.existing_repair_pr` set and no new repair, then the comment links the existing repair PR.
 8. (C1) Given the same `ReportInput` composed twice with different run ids, costs and anchors, then the comment idempotency keys are equal within one attempt and differ between attempt 1 and attempt 2; given a status whose description changes, then its key changes.
 9. (C2) Given three `REPAIRED_IN_PR` verdicts and no findings with `block_on_stale: true`, then `memory=success` "no stale entries; 3 repaired in this PR" and the comment lists them under "Repaired in this PR (verified from evidence)"; given a `HEAD_FACT_MISSING` finding, then it counts as a finding.
+10. (ADR-024) Given `ExtractOutput.incomplete_files` non-empty or an `INPUT_TOO_LARGE` verdict, then `memory=error` "instruction input too large to analyse: <path>" and never "no stale entries"; given `incomplete_rule_ids` and no guard finding, then `policy-guard=error` "protected file too large to check: <path>"; with a guard finding, then `failure`. Tests: `test_incomplete_input_memory_error`, `test_incomplete_protected_file_policy_guard_error`.
 
 **Tests:**
 - Positive: `test_comment_links_repair_pr` (AC1, REG ARCH-16); `test_memory_status_non_blocking_default` (AC2, REG COMP-03); `test_repair_pr_body_never_merges_and_anchor`; `test_reporting_executes_comment_and_statuses_via_gateway`.

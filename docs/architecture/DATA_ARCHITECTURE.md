@@ -68,7 +68,7 @@ CREATE TABLE model_calls (
   input_tokens  INTEGER NOT NULL DEFAULT 0,
   output_tokens INTEGER NOT NULL DEFAULT 0,
   cost_usd      REAL NOT NULL DEFAULT 0,
-  outcome       TEXT NOT NULL CHECK (outcome IN ('ok','retryable_error','permanent_error','refusal','truncated','schema_error','replay_miss','budget_exceeded','cancelled')),
+  outcome       TEXT NOT NULL CHECK (outcome IN ('reserved','ok','retryable_error','permanent_error','refusal','truncated','schema_error','replay_miss','budget_exceeded','price_unknown','cancelled')),  -- 'reserved': budget hold written before dispatch, cost_usd = estimate (MPI §3)
   started_at    TEXT NOT NULL,
   finished_at   TEXT
 );
