@@ -11,6 +11,8 @@ from contextproof_agent.domain.models import (
     FinalVerdict,
     Label,
     PlanOutput,
+    Repair,
+    RepairValidation,
     Snapshot,
     VerifyStageOutput,
 )
@@ -30,12 +32,28 @@ def _proposal(ctx: RunContext, action: ActionType, target: str, params: dict) ->
     )
 
 
+def _stub_repair(extract: ExtractOutput, verdict: FinalVerdict) -> FinalVerdict:
+    """A repair that changes nothing, so that the gateway has planned line ranges (WP-06 builds
+    real ones)."""
+    if verdict.label != Label.STALE_FACT:
+        return verdict
+    entry = next(e for e in extract.base_entries if e.entry_id == verdict.entry_id)
+    repair = Repair(
+        entry_id=entry.entry_id, file=entry.file, line_start=entry.line_start,
+        line_end=entry.line_end, original=entry.text, repaired=entry.text, substitutions=(),
+    )  # fmt: skip
+    return verdict.model_copy(update={"repair": repair})
+
+
 async def _repair_proposals(
     ctx: RunContext, view: ReportInput, files: dict[str, str]
 ) -> tuple[ActionProposal, ...]:
     trigger = ctx.trigger
     branch = f"contextproof/repair/pr-{trigger.pr_number}-{trigger.head_sha[:7]}"
-    scope = {path: [[1, max(1, len(text.splitlines()))]] for path, text in files.items()}
+    repairs = [v.repair for v in view.verdicts if v.repair]
+    scope = {
+        path: [[r.line_start, r.line_end] for r in repairs if r.file == path] for path in files
+    }
     title, body = compose_repair_pr(view)
     commit = {
         "branch": branch,
@@ -69,6 +87,7 @@ async def run(ctx: RunContext) -> PlanOutput:
         ctx.output("CLASSIFYING", ClassifyStageOutput),
         ctx.output("VERIFYING", VerifyStageOutput),
     )
+    verdicts = tuple(_stub_repair(extract, verdict) for verdict in verdicts)
     stale = {v.entry_id for v in verdicts if v.label == Label.STALE_FACT}
     head = ctx.output("SNAPSHOTTING", Snapshot).instruction_files_head
     files = {e.file: head[e.file] for e in extract.base_entries if e.entry_id in stale}
@@ -77,7 +96,11 @@ async def run(ctx: RunContext) -> PlanOutput:
         proposals = await _repair_proposals(ctx, await _view(ctx, verdicts), files)
     return PlanOutput(
         final_verdicts=verdicts,
-        validations=(),
+        validations=tuple(
+            RepairValidation(entry_id=v.entry_id, ok=True, failed_rules=())
+            for v in verdicts
+            if v.repair
+        ),
         proposals=proposals,
         new_file_contents=files if proposals else {},
         verified_repairs=(),
