@@ -1,70 +1,209 @@
-"""CLASSIFYING. WP-01 stub: one unbatched, unredacted request; owner WP-18.
+"""CLASSIFYING: one model call per batch, with halving, degrade and post-processing.
 
-No real provider may be wired to this stub: it has no redaction, batching or budget guard.
+MPI sections 5.1 and 7, AGENT_STATE_MACHINE sections 4.2 and 5. `ModelRetryableError` and
+cancellation propagate: the worker retries or halts.
 """
 
-import secrets
+import math
 
+from contextproof_agent.domain.errors import (
+    BudgetExceeded,
+    ModelError,
+    ModelOutputTruncated,
+    ModelPermanentError,
+    ModelRefusal,
+    ModelSchemaError,
+    ReplayMiss,
+)
 from contextproof_agent.domain.models import (
     ClassifyStageOutput,
-    Entry,
     EvidenceBundle,
+    EvidenceKind,
     ExtractOutput,
+    Label,
     Snapshot,
     Verdict,
 )
-from contextproof_agent.model.provider import (
-    ClassifyPayload,
-    ClassifyRequest,
-    EntryForModel,
-    RequestMeta,
+from contextproof_agent.model.prompts import (
+    NONCE_BYTES,
+    build_classify_requests,
+    entry_for_model,
+    new_meta,
+    render_envelope,
 )
+from contextproof_agent.model.provider import ClassifyRequest, ClassifyResult, ModelVerdict
+from contextproof_agent.model.replay_provider import request_hash
 from contextproof_agent.runtime.stages import RunContext
+
+__all__ = ["MODEL_TIMEOUT_S", "NONCE_BYTES", "entry_for_model", "name", "needs_model", "run"]
 
 name = "CLASSIFYING"
 MODEL_TIMEOUT_S = 120
-NONCE_BYTES = 8
+MAX_RATIONALE_CHARS = 400
+REPLAY_LABEL_PREFIX = "replay of "
+# Failures that leave the stage unable to produce verdicts (ASM section 4.2).
+DEGRADE_REASONS: tuple[tuple[type[ModelError], str], ...] = (
+    (BudgetExceeded, "BUDGET_EXCEEDED"),
+    (ModelRefusal, "MODEL_REFUSED"),
+    (ModelSchemaError, "SCHEMA_INVALID"),
+    (ReplayMiss, "MODEL_UNAVAILABLE"),
+    (ModelPermanentError, "MODEL_UNAVAILABLE"),
+)
+DEGRADING_ERRORS = tuple(kind for kind, _ in DEGRADE_REASONS)
+
+Answer = tuple[ClassifyRequest, ClassifyResult]
 
 
 def needs_model(bundle: EvidenceBundle) -> bool:
-    return True
+    """ASM section 4.1: some evaluated entry has changed evidence or a touched token."""
+    evaluated = set(bundle.evaluated_entry_ids)
+    return any(
+        row.changed
+        or (row.kind == EvidenceKind.FILE_TOUCHED and row.head_value.startswith("touched"))
+        for row in bundle.evidence
+        if row.entry_id in evaluated
+    )
 
 
-def entry_for_model(ref: str, entry: Entry) -> EntryForModel:
-    return EntryForModel(
-        ref=ref, file=entry.file, heading_path=entry.heading_path, text=entry.text,
-        neighbours="", normative=entry.normative, protected=entry.protected, evidence=(),
+async def _send(ctx: RunContext, request: ClassifyRequest) -> ClassifyResult:
+    """One audited call, cancellable by the kill switch."""
+    model = ctx.settings.classifier_model
+    req_hash = request_hash("classify", model, request.payload)
+    sent = {
+        "role": "classify",
+        "provider": ctx.classifier.name,
+        "model": model,
+        "request_hash": req_hash,
+        "entry_refs": [entry.ref for entry in request.payload.entries],
+        "prompt_chars": len(render_envelope(request)),
+        "payload": request.payload.model_dump(mode="json"),
+    }
+    await ctx.audit.append("model", "model.request", sent, ctx.run_id)
+    call = ctx.classifier.classify(request, model=model, timeout_s=MODEL_TIMEOUT_S)
+    try:
+        result = await ctx.inflight.run("model", call, label="classify")
+    except ModelError as err:
+        await _audit_response(ctx, req_hash, err.code, None)
+        raise
+    await _audit_response(ctx, req_hash, "ok", result)
+    return result
+
+
+async def _audit_response(
+    ctx: RunContext, req_hash: str, outcome: str, result: ClassifyResult | None
+) -> None:
+    """The full parsed output is kept, so anything post-processing drops stays on record."""
+    answered = result.usage.model.removeprefix(REPLAY_LABEL_PREFIX) if result else None
+    payload = {
+        "role": "classify",
+        "request_hash": req_hash,
+        "outcome": outcome,
+        "usage": result.usage.model_dump(mode="json") if result else None,
+        "fallback_used": bool(result) and answered != ctx.settings.classifier_model,
+        "output": result.output.model_dump(mode="json") if result else None,
+    }
+    await ctx.audit.append("model", "model.response", payload, ctx.run_id)
+
+
+async def _send_with_repeat(ctx: RunContext, request: ClassifyRequest) -> ClassifyResult:
+    try:
+        return await _send(ctx, request)
+    except ModelSchemaError:
+        return await _send(ctx, request)  # exactly one repeat of the identical request
+
+
+async def _ask(ctx: RunContext, request: ClassifyRequest, answers: list[Answer]) -> None:
+    """Append the answers to `request`, halving it for as long as the output is truncated.
+
+    A single entry that still truncates gets no answer. `answers` keeps what was already
+    paid for when a later call fails.
+    """
+    try:
+        result = await _send_with_repeat(ctx, request)
+    except ModelOutputTruncated:
+        entries = request.payload.entries
+        if len(entries) == 1:
+            return
+        middle = (len(entries) + 1) // 2
+        for half in (entries[:middle], entries[middle:]):
+            payload = request.payload.model_copy(update={"entries": half})
+            part = ClassifyRequest(meta=new_meta(ctx.run_id), payload=payload)
+            await _ask(ctx, part, answers)
+        return
+    answers.append((request, result))
+
+
+def _confidence(value: float) -> float:
+    return 0.0 if math.isnan(value) else min(max(value, 0.0), 1.0)
+
+
+def _verdict(entry_id: str, answer: ModelVerdict, evidence_ids: set[str]) -> Verdict:
+    invented = any(cited not in evidence_ids for cited in answer.cited_evidence)
+    rationale = answer.rationale
+    return Verdict(
+        entry_id=entry_id,
+        # The invented id is kept, so fusion can name the reason CITED_EVIDENCE_MISSING.
+        label=Label.INSUFFICIENT_EVIDENCE if invented else answer.label,
+        confidence=_confidence(answer.confidence),
+        cited_evidence=tuple(answer.cited_evidence),
+        # Fails closed: filtering to the entry's claim tokens needs claim extraction (WP-04),
+        # which does not exist yet, so no unverified token is passed on.
+        stale_tokens=(),
+        rationale=None if rationale is None else rationale[:MAX_RATIONALE_CHARS],
+        untrusted_instruction_observed=answer.untrusted_instruction_observed,
+    )
+
+
+def _unanswered(entry_id: str) -> Verdict:
+    return Verdict(
+        entry_id=entry_id, label=Label.INSUFFICIENT_EVIDENCE, confidence=0.0,
+        cited_evidence=(), stale_tokens=(), rationale=None,
+        untrusted_instruction_observed=False,
     )  # fmt: skip
 
 
-def _request(ctx: RunContext, entries: list[Entry]) -> ClassifyRequest:
-    snapshot = ctx.output("SNAPSHOTTING", Snapshot)
-    payload = ClassifyPayload(
-        entries=tuple(entry_for_model(f"e{i}", entry) for i, entry in enumerate(entries, 1)),
-        changed_files=snapshot.changed_files,
-        diff_excerpt=snapshot.diff_excerpt,
-        diff_truncated=snapshot.diff_truncated,
-    )
-    meta = RequestMeta(run_id=ctx.run_id, nonce=secrets.token_hex(NONCE_BYTES))
-    return ClassifyRequest(meta=meta, payload=payload)
+def _answered(answers: list[Answer]) -> dict[str, ModelVerdict]:
+    """First verdict per ref. A ref the request did not ask about is dropped."""
+    found: dict[str, ModelVerdict] = {}
+    for request, result in answers:
+        asked = {entry.ref for entry in request.payload.entries}
+        for verdict in result.output.verdicts:
+            if verdict.ref in asked:
+                found.setdefault(verdict.ref, verdict)
+    return found
+
+
+async def _audit_injection(ctx: RunContext, found: dict[str, ModelVerdict]) -> None:
+    flagged = [ref for ref, verdict in found.items() if verdict.untrusted_instruction_observed]
+    if flagged:
+        await ctx.audit.append("model", "injection.observed", {"entry_refs": flagged}, ctx.run_id)
 
 
 async def run(ctx: RunContext) -> ClassifyStageOutput:
     bundle = ctx.output("EVIDENCE", EvidenceBundle)
-    base = ctx.output("EXTRACTING", ExtractOutput).base_entries
-    entries = [entry for entry in base if entry.entry_id in bundle.evaluated_entry_ids]
-    request = _request(ctx, entries)
-    result = await ctx.inflight.run(
-        "model",
-        ctx.classifier.classify(
-            request, model=ctx.settings.classifier_model, timeout_s=MODEL_TIMEOUT_S
-        ),
-        label="classify",
+    batches = build_classify_requests(
+        ctx.output("SNAPSHOTTING", Snapshot),
+        ctx.output("EXTRACTING", ExtractOutput).base_entries,
+        bundle,
+        ctx.settings,
+        ctx.run_id,
     )
-    ids = {f"e{i}": entry.entry_id for i, entry in enumerate(entries, 1)}
+    ids = {ref: entry_id for _, ref_map in batches for ref, entry_id in ref_map.items()}
+    answers: list[Answer] = []
+    degraded = None
+    try:
+        for request, _ in batches:
+            await _ask(ctx, request, answers)
+    except DEGRADING_ERRORS as err:
+        degraded = next(reason for kind, reason in DEGRADE_REASONS if isinstance(err, kind))
+    usage = tuple(result.usage for _, result in answers)
+    found = _answered(answers)
+    await _audit_injection(ctx, found)
+    # A degraded stage judges nothing: every entry is unanswered (ASM section 4.2).
+    kept = {} if degraded else found
+    evidence_ids = {row.evidence_id for row in bundle.evidence}
     verdicts = tuple(
-        Verdict(entry_id=ids[v.ref], **v.model_dump(exclude={"ref"}))
-        for v in result.output.verdicts
-        if v.ref in ids
+        _verdict(entry_id, kept[ref], evidence_ids) if ref in kept else _unanswered(entry_id)
+        for ref, entry_id in ids.items()
     )
-    return ClassifyStageOutput(verdicts=verdicts, usage=(result.usage,), degraded_reason=None)
+    return ClassifyStageOutput(verdicts=verdicts, usage=usage, degraded_reason=degraded)
