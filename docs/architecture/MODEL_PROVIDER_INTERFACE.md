@@ -64,7 +64,8 @@ class ModelVerdict(BaseModel):          # wire schema, per entry
     ref: str
     label: Label
     confidence: float
-    cited_evidence: list[str]            # ids like "E3"
+    cited_evidence: list[str]            # ids like "E3"; post-processing (§7) treats an id that exists but belongs to another
+                                         # entry as missing (CITED_EVIDENCE_MISSING, any label), ruling 2026-11-29
     stale_tokens: list[str]              # claim-token values the model considers stale; may be empty
     rationale: str | None                # requested only for non-VALID labels
     untrusted_instruction_observed: bool

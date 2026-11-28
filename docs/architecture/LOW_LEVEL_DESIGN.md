@@ -93,7 +93,7 @@ So after a human merges a code-built repair, the follow-up run reports the repai
 `normative = True` if the entry text, case-sensitive for the upper-case forms and case-insensitive otherwise, matches any of:
 `\b(MUST|MUST NOT|SHALL|SHALL NOT|NEVER|ALWAYS|REQUIRED|DO NOT|DON'T)\b` (upper-case only), or
 `(?i)\b(never|always|must not|do not|don't|forbidden|not allowed|required to|only use|no direct)\b`.
-This is a heuristic marker for the model and the validator, not a protection by itself. Protection comes only from `.contextproof/policy.yml`.
+This is a heuristic marker for the model and the validator, not a protection by itself. Before matching, the text is normalised (ruling 2026-11-29): typographic apostrophes and quotes (U+2018, U+2019, U+201C, U+201D) become ASCII, and every run of whitespace including newlines becomes one space, so wrapped (`must\nnot`) and curly (`don’t`) phrases match. A heading move of an unprotected entry is not detected (its id excludes the heading path by design); only protected entries get the heading-path `context` check. Protection comes only from `.contextproof/policy.yml`.
 
 Policy source (`policy/registry.py`): `Snapshot.policy_file`, read at the default branch tip, always (ADR-008). The policy file in the PR or on a non-default base branch never takes effect. If the PR changes `.contextproof/policy.yml`, `ExtractOutput.policy_file_changed_in_pr` is true and the comment says "policy.yml changed in this PR; changes take effect only after merge to the default branch". Rule `file` values are validated: relative, no `..`, no leading `/`.
 

@@ -269,7 +269,7 @@ async def run(ctx: RunContext) -> ClassifyStageOutput
 **Tests:**
 - Positive: `test_request_hash_stable_across_runs` (AC1, REG ARCH-01); `test_batches_of_at_most_12` (AC2); `test_no_model_call_when_no_changed_evidence` (AC9, REG MOD-04).
 - Negative: `test_truncation_halves_batch` (AC3, REG MOD-01); `test_sec_20_unknown_ref_dropped_missing_verdict_insufficient`; `test_replay_miss_degrades_model_unavailable` (AC7); `test_request_contains_no_pr_metadata_or_ids`.
-- Edge: `test_long_rationale_truncated_not_error` (AC4, REG MOD-01); `test_fake_closing_tag_stays_inside_json` (AC5); `test_stale_tokens_bounded_not_emptied` (AC6); `test_kill_cancels_pending_model_call_child` (AC8, REG ARCH-02); `test_system_prompt_version_hash`; `test_edited_and_head_entries_excluded_from_payload` (AC10, C2).
+- Edge: `test_long_rationale_truncated_not_error` (AC4, REG MOD-01); `test_fake_closing_tag_stays_inside_json` (AC5); `test_stale_tokens_bounded_not_emptied` (AC6); `test_cited_evidence_of_other_entry_downgraded` (ruling 2026-11-29, before Gate V1: a cited id whose `Evidence.entry_id` differs from the verdict's entry is missing -> `CITED_EVIDENCE_MISSING`, any label; WP-06 fusion re-checks it in `test_fusion_rejects_foreign_evidence_citation`); `test_kill_cancels_pending_model_call_child` (AC8, REG ARCH-02); `test_system_prompt_version_hash`; `test_edited_and_head_entries_excluded_from_payload` (AC10, C2).
 
 **Required completion evidence:** pytest summary; one rendered envelope for a 2-entry generic fixture in the commit body.
 **Definition of done:** Global DoD; any prompt text change bumps `PROMPT_VERSION`; classify stub replaced; skeleton test green.

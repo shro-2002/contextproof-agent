@@ -73,7 +73,7 @@ Historical reruns: `contextproof rerun RUN_ID` accepts only the **latest** attem
 | Stage | Input (checkpoint read) | Output (checkpoint written) | Privileged? | Timeout | Retryable errors |
 |---|---|---|---|---|---|
 | SNAPSHOTTING | Trigger | `Snapshot` (merge base, regular blobs only, policy file at default branch tip) | No (reads) | 60 s | `ForgeRetryableError` |
-| EXTRACTING | Snapshot | `ExtractOutput`: entries (merge base and head), policy rules, guard findings, dangling rules | No | 10 s | none (pure) |
+| EXTRACTING | Snapshot | `ExtractOutput`: entries (merge base and head), policy rules, guard findings, dangling rules | No | 60 s (CPU work runs in a worker thread so the event loop, watcher and kill switch stay responsive; ruling 2026-11-29) | none (pure) |
 | EVIDENCE | Snapshot, entries | `EvidenceBundle` (cap applied) | No | 60 s | `ForgeRetryableError` |
 | CLASSIFYING | entries, evidence, snapshot | `ClassifyStageOutput` (batches of at most 12 entries) | No | 120 s per call | `ModelRetryableError` |
 | VERIFYING | flagged verdicts | `VerifyStageOutput` (independent labels) | No | 120 s per call | `ModelRetryableError` |
