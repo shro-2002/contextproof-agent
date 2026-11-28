@@ -20,6 +20,8 @@ from tests.helpers.builders import DEFAULT_SHA, make_snapshot, make_trigger
 
 RUN_ID = "run-1"
 LOOP_WAIT_S = 2
+MAX_FILES = 20
+OVERSIZED_LINES = 40_000
 RULE = PolicyRule(id="SEC-1", file="AGENTS.md", match="secrets", anchor=None, description="d")
 
 
@@ -155,12 +157,14 @@ def policy_spies(monkeypatch):
         assert rules == (RULE,)
         return [e.model_copy(update={"protected": True}) for e in entries]
 
-    def guard_findings(base, head, rules, *, base_texts, head_texts):
+    def guard_findings(base, head, rules, *, base_texts, head_texts, incomplete_files):
         calls["guard"] = (base, head, rules, base_texts, head_texts)
+        calls["guard_incomplete"] = incomplete_files
         return [finding]
 
-    def dangling_rules(rules, default_tip_entries):
+    def dangling_rules(rules, default_tip_entries, *, incomplete_files):
         calls["dangling"] = (rules, default_tip_entries)
+        calls["dangling_incomplete"] = incomplete_files
         return ["SEC-1"]
 
     for spy in (load_policy, mark_entries, guard_findings, dangling_rules):
@@ -193,3 +197,44 @@ async def test_stage_wires_policy_functions(policy_spies):
     assert output.guard_findings == (finding,)
     assert output.dangling_rule_ids == ("SEC-1",)
     assert output.policy.source_ref == DEFAULT_SHA
+    assert calls["guard_incomplete"] == calls["dangling_incomplete"] == frozenset()
+    assert output.incomplete_files == output.incomplete_rule_ids == ()
+
+
+async def test_dangling_sees_only_default_tip_incompleteness(policy_spies):
+    """A file oversized at head only must still be checked for dangling rules."""
+    calls, _ = policy_spies
+    snapshot = snapshot_with(
+        instruction_files_head={"AGENTS.md": "- rule\n" * OVERSIZED_LINES},
+        policy_target_files={"AGENTS.md": "- rule\n"},
+    )
+
+    output = await extract.run(make_context(snapshot))
+
+    assert calls["dangling_incomplete"] == frozenset()
+    assert calls["guard_incomplete"] == frozenset({"AGENTS.md"})
+    assert output.incomplete_rule_ids == ("SEC-1",)
+
+
+async def test_refused_policy_target_is_incomplete_at_the_default_tip(policy_spies):
+    calls, _ = policy_spies
+    snapshot = snapshot_with(oversized_files=("docs/RULES.md",), policy_target_files={})
+
+    output = await extract.run(make_context(snapshot))
+
+    assert calls["dangling_incomplete"] == frozenset({"docs/RULES.md"})
+    assert output.incomplete_files == ("docs/RULES.md",)
+
+
+async def test_refused_instruction_file_counts_towards_the_file_limit():
+    files = {f"pkg{index:02d}/AGENTS.md": "- r\n" for index in range(MAX_FILES)}
+    snapshot = snapshot_with(
+        instruction_files_base={},
+        instruction_files_head=files,
+        oversized_files=("a/AGENTS.md", "b/NOTES.md"),
+    )
+
+    output = await extract.run(make_context(snapshot))
+
+    assert output.incomplete_files == ("a/AGENTS.md", "b/NOTES.md", "pkg19/AGENTS.md")
+    assert len(output.head_entries) == MAX_FILES - 1

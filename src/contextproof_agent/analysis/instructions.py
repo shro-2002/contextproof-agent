@@ -22,6 +22,8 @@ ENTRY_ID_CHARS = 12
 BYTE_ORDER_MARK = chr(0xFEFF)
 PARAGRAPH_INDENT = -1  # every non-blank line is "deeper" than a paragraph's first line
 
+# T18: matched against the whole path; ".." segments and leading "/" or "-" are refused too.
+SAFE_PATH = re.compile(r"[\w./-]+")
 HEADING = re.compile(r"^(#{1,6})\s+(.+)$")
 BULLET = re.compile(r"^\s*([-*+]|\d+[.)])\s+")
 # A fence may open on a bullet line. A backtick later on the line means inline code.
@@ -49,6 +51,7 @@ class _Block:
     heading_path: tuple[str, ...]
     start: int  # 0-based
     end: int  # exclusive
+    is_open_fence: bool = False
 
 
 class _EntryIds:
@@ -75,9 +78,15 @@ class _EntryIds:
         return entry_id
 
 
+def _is_safe_path(path: str) -> bool:
+    if path.startswith(("/", "-")) or ".." in path.split("/"):
+        return False
+    return SAFE_PATH.fullmatch(path) is not None
+
+
 def _is_instruction_file(path: str) -> bool:
     *directories, name = path.split("/")
-    if SKIPPED_DIRECTORIES.intersection(directories):
+    if not _is_safe_path(path) or SKIPPED_DIRECTORIES.intersection(directories):
         return False
     return name in INSTRUCTION_BASENAMES or path == COPILOT_INSTRUCTIONS_PATH
 
@@ -110,15 +119,16 @@ def _starts_block(line: str) -> bool:
     return any(pattern.match(line) for pattern in (HEADING, FENCE_OPEN, BULLET))
 
 
-def _fence_end(lines: Sequence[str], start: int, fence: str) -> int:
+def _read_fence(lines: Sequence[str], start: int, fence: str) -> tuple[int, bool]:
+    """End of a fenced block, and whether it is still open."""
     for index in range(start + 1, len(lines)):
         stripped = lines[index].strip()
         if stripped.startswith(fence) and not stripped.strip(fence[0]):
-            return index + 1
+            return index + 1, False
     end = len(lines)  # unterminated: runs to the last non-blank line
     while not lines[end - 1].strip():
         end -= 1
-    return end
+    return end, True
 
 
 def _run_end(lines: Sequence[str], start: int, indent: int) -> int:
@@ -129,13 +139,14 @@ def _run_end(lines: Sequence[str], start: int, indent: int) -> int:
     return end
 
 
-def _read_block(lines: Sequence[str], start: int) -> tuple[EntryKind, int]:
+def _read_block(lines: Sequence[str], start: int) -> tuple[EntryKind, int, bool]:
+    """Kind, end and open-fence flag of the block starting at `start`."""
     line = lines[start]
     if fence := FENCE_OPEN.match(line):
-        return "code_block", _fence_end(lines, start, fence[1])
+        return "code_block", *_read_fence(lines, start, fence[1])
     if BULLET.match(line):
-        return "bullet", _run_end(lines, start, _indent(line))
-    return "paragraph", _run_end(lines, start, PARAGRAPH_INDENT)
+        return "bullet", _run_end(lines, start, _indent(line)), False
+    return "paragraph", _run_end(lines, start, PARAGRAPH_INDENT), False
 
 
 def _scan(lines: Sequence[str]) -> Iterator[_Block]:
@@ -148,8 +159,9 @@ def _scan(lines: Sequence[str]) -> Iterator[_Block]:
             headings = [item for item in headings if item[0] < level]
             headings.append((level, heading[2].strip()))
         elif lines[start].strip():
-            kind, end = _read_block(lines, start)
-            yield _Block(kind, tuple(title for _, title in headings), start, end)
+            kind, end, is_open = _read_block(lines, start)
+            heading_path = tuple(title for _, title in headings)
+            yield _Block(kind, heading_path, start, end, is_open)
         start = end
 
 
@@ -161,6 +173,18 @@ def _entry(path: str, text: str, block: _Block, entry_id: str) -> Entry:
     )  # fmt: skip
 
 
+def _reaches_cut(lines: Sequence[str], block: _Block) -> bool:
+    """Whether the size cap may have split this block (LLD section 2.2).
+
+    The last line of a truncated file is incomplete. A blank one hides whether the
+    next line would have continued the bullet or paragraph before it.
+    """
+    last = len(lines) - 1
+    if block.is_open_fence or block.end > last:
+        return True
+    return block.kind != "code_block" and block.end == last and not lines[last].strip()
+
+
 def extract_entries(path: str, text: str) -> ExtractionResult:
     """Split one instruction file into entries; `text` of each is a verbatim line block."""
     lines, truncated = _read_lines(text)
@@ -170,6 +194,8 @@ def extract_entries(path: str, text: str) -> ExtractionResult:
     entries: list[Entry] = []
     too_long: list[str] = []
     for block in _scan(shapes):
+        if truncated and _reaches_cut(shapes, block):
+            continue
         body = "\n".join(lines[block.start : block.end])
         if len(body) > MAX_ENTRY_CHARS:
             too_long.append(f"{path}:{block.start + 1}-{block.end}")

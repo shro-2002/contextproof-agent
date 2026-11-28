@@ -261,11 +261,38 @@ def test_oversized_file_truncated_and_flagged():
     assert result.entries[-1].line_start <= kept + 1
 
 
-def test_size_cap_counts_bytes_and_splits_no_character():
-    padding = "\n" * (SIZE_CAP_BYTES - 2)
-    result = extract_entries("AGENTS.md", f"{padding}x\u00e9")
+@pytest.mark.parametrize("bytes_left", [5, 4])  # the cut falls after, then inside, the last \u00e9
+def test_size_cap_counts_bytes_and_splits_no_character(bytes_left):
+    padding = "\n" * (SIZE_CAP_BYTES - bytes_left)
+    result = extract_entries("AGENTS.md", f"{padding}x\n\n\u00e9\u00e9")
     assert result.truncated is True
     assert [e.text for e in result.entries] == ["x"]
+
+
+@pytest.mark.parametrize(
+    ("before_cut", "after_cut", "expected"),
+    [
+        ("- done\n- cut", " short\n", ["- done"]),
+        ("- done\n\ncut in", " half\n", ["- done"]),
+        ("- may continue\n", "  more\n", []),
+        ("may continue\n", "more\n", []),
+        ("- may continue\n  ", "more\n", []),
+        ("- done\n\n", "next\n", ["- done"]),
+        ("```\ndone\n```\n", "next\n", ["```\ndone\n```"]),
+        ("```\ndone\n```", " not a closing line\n", []),
+        ("- done\n```\nopen\n\n", "```\n", ["- done"]),
+        ("- done\n```\nopen\n", "```\n", ["- done"]),
+    ],
+)
+def test_truncation_discards_only_entries_the_cut_may_have_split(before_cut, after_cut, expected):
+    padding = "\n" * (SIZE_CAP_BYTES - len(before_cut))
+    result = extract_entries("AGENTS.md", padding + before_cut + after_cut)
+    assert result.truncated is True
+    assert [e.text for e in result.entries] == expected
+
+
+def test_untruncated_file_keeps_its_last_entry():
+    assert [e.text for e in extract_entries("AGENTS.md", "- last").entries] == ["- last"]
 
 
 def test_file_at_size_cap_is_not_flagged():
