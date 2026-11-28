@@ -71,3 +71,8 @@ Format: context, decision, consequences. Status `Accepted` means accepted by the
 ## ADR-016 Python stdlib over extra dependencies where equivalent
 - Decision: stdlib `sqlite3`, `hmac`, `hashlib`, `argparse`, `subprocess`; dependencies limited to `fastapi`, `uvicorn`, `httpx`, `pydantic`, `anthropic`, `pyyaml`; dev: `pytest`, `pytest-asyncio`, `ruff`. Pin exact versions with `uv add` in CPA-001.
 - Consequences: smaller supply-chain surface; adding a dependency needs an ADR line.
+
+## ADR-017 Server-side control watcher
+- Context: `contextproof kill` from the CLI writes the database from another process and cannot cancel tasks inside the server.
+- Decision: the server polls `control_state` every 250 ms and cancels in-flight tasks when it flips to engaged.
+- Consequences: CLI kills reach running calls within about 250 ms; one cheap primary-key read per tick.

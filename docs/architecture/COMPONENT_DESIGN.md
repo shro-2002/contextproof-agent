@@ -78,7 +78,7 @@ One section per component: public interface, collaborators, failure behaviour, o
 
 ## C12. Egress and content security (`security/*`) - CPA-044
 
-- `EgressClient(allowed_hosts: frozenset[str], timeout_s=20)`: `async request(method, url, **kw) -> httpx.Response`; blocks non-HTTPS (except `http://127.0.0.1` for local self-calls) and hosts outside the allowlist with `EgressBlocked` + `egress.blocked` audit. Redirects disabled.
+- `EgressClient(allowed_hosts: frozenset[str], timeout_s=20, transport: httpx.AsyncBaseTransport | None = None)`: `async request(method, url, **kw) -> httpx.Response`; `transport` lets tests inject `httpx.MockTransport`; blocks non-HTTPS (except `http://127.0.0.1` for local self-calls) and hosts outside the allowlist with `EgressBlocked` + `egress.blocked` audit. Redirects disabled.
 - Default allowlist: `api.github.com`, `api.anthropic.com`, plus `CPA_EGRESS_EXTRA_HOSTS`.
 - `redact`, `scan_outbound`, `neutralise_mentions` per LLD §9.
 

@@ -65,6 +65,7 @@ class Entry(BaseModel):
     normative: bool        # deterministic modal detection (LLD §3)
     protected: bool        # matched by .contextproof/policy.yml at base
     policy_rule_id: str | None
+    edited_in_pr: bool     # base entry absent at head in a file the PR modified (LLD §2); never repaired
 
 class ClaimToken(BaseModel):
     kind: Literal["path", "command", "script", "symbol", "version", "dependency"]
@@ -137,9 +138,51 @@ class ActionOutcome(BaseModel):
     forge_ref: str | None            # e.g. PR URL, comment id, commit sha
 ```
 
+### 1.0 Stage output and helper models (same module)
+
+```python
+class PolicyRule(BaseModel):
+    id: str; file: str; match: str | None; anchor: str | None; description: str
+
+class PolicyLoadResult(BaseModel):
+    rules: tuple[PolicyRule, ...]; valid: bool; errors: tuple[str, ...]
+    owners: tuple[str, ...]; notify_owners: bool; source_ref: str   # base sha
+
+class GuardFinding(BaseModel):
+    rule_id: str; entry_id: str; change: Literal["modified", "deleted"]
+
+class ExtractOutput(BaseModel):                 # EXTRACTING checkpoint
+    base_entries: tuple[Entry, ...]; head_entries: tuple[Entry, ...]
+    policy: PolicyLoadResult; guard_findings: tuple[GuardFinding, ...]
+    policy_file_changed_in_pr: bool
+
+class EvidenceBundle(BaseModel):                # EVIDENCE checkpoint
+    evidence: tuple[Evidence, ...]
+    evaluated_entry_ids: tuple[str, ...]
+    capped_count: int
+    deterministic_flags: dict[str, tuple[str, ...]]   # entry_id -> reason codes (e.g. DETERMINISTIC_PATH_MISSING)
+
+class ClassifyStageOutput(BaseModel):           # CLASSIFYING checkpoint
+    verdicts: tuple[Verdict, ...]; usage: tuple[ModelUsage, ...]; degraded_reason: str | None
+
+class VerifyStageOutput(BaseModel):             # VERIFYING checkpoint
+    results: tuple[VerificationResult, ...]; usage: tuple[ModelUsage, ...]; failed: bool
+
+class PlanOutput(BaseModel):                    # PLANNING checkpoint
+    final_verdicts: tuple[FinalVerdict, ...]
+    validations: tuple[RepairValidation, ...]
+    proposals: tuple[ActionProposal, ...]       # ordered: create_branch, put_file*, open_pull_request, upsert_comment, set_status x2
+    new_file_contents: dict[str, str]           # path -> full new content
+
+class ActOutput(BaseModel):                     # ACTING and REPORTING checkpoints
+    outcomes: tuple[ActionOutcome, ...]
+```
+
+`ModelUsage` is defined in MODEL_PROVIDER_INTERFACE §2 and imported here.
+
 ### 1.1 Reason codes (`FinalVerdict.reason_code`)
 
-`AGREED`, `CLASSIFIER_VALID`, `VERIFIER_DISAGREED`, `CITED_EVIDENCE_MISSING`, `PROTECTED_ENTRY`, `NORMATIVE_EDIT_BLOCKED`, `REPAIR_INVALID`, `SCHEMA_INVALID`, `MODEL_REFUSED`, `BUDGET_EXCEEDED`, `ENTRY_CAP`, `DETERMINISTIC_PATH_MISSING`.
+`AGREED`, `CLASSIFIER_VALID`, `VERIFIER_DISAGREED`, `CITED_EVIDENCE_MISSING`, `PROTECTED_ENTRY`, `NORMATIVE_EDIT_BLOCKED`, `REPAIR_INVALID`, `SCHEMA_INVALID`, `MODEL_REFUSED`, `MODEL_UNAVAILABLE`, `BUDGET_EXCEEDED`, `ENTRY_CAP`, `DETERMINISTIC_PATH_MISSING`.
 
 ## 2. Ports
 
@@ -183,7 +226,7 @@ class ActionGateway:
 4. Scope rules (§3.2) -> else `blocked_policy`.
 5. Outbound content scan for strings that must never leave: exact values of loaded secrets, secret-shaped tokens (LLD §9) -> else `blocked_policy`.
 6. Idempotency: completed action with same key -> `skipped_duplicate` (returns stored `forge_ref`).
-7. Execute as a registered cancellable task; on kill-switch cancellation -> `cancelled`; on forge error -> classified retryable/permanent.
+7. Execute as a registered cancellable task: record `attempted`, emit `action.pending`, wait `CPA_ACTION_GRACE_MS` (if > 0), then call the forge; on kill-switch cancellation -> `cancelled`; on forge error -> classified retryable/permanent.
 8. Every outcome (including blocks) is an audit event `action.outcome`.
 
 ### 3.2 Action params and scope rules
@@ -191,7 +234,7 @@ class ActionGateway:
 | Action | Params | Scope rules |
 |---|---|---|
 | `create_branch` | `branch`, `from_sha` | `branch` matches `^contextproof/repair/[a-z0-9-]{1,60}$`; repo in allowlist |
-| `put_file` | `branch`, `path`, `content`, `message` | `branch` starts `contextproof/`; `path` is in the run's instruction-file set **and** is not under `.github/workflows/` and not `.contextproof/policy.yml`; content diff vs base touches only lines of entries with a validated repair |
+| `put_file` | `branch`, `path`, `content`, `message`, `scope` | `branch` starts `contextproof/`; `path` is in the run's instruction-file set **and** is not under `.github/workflows/` and not `.contextproof/policy.yml`; content diff vs base touches only lines of entries with a validated repair |
 | `open_pull_request` | `head`, `base`, `title`, `body` | `head` starts `contextproof/`; `base` equals trigger head_ref (same-repo PR) or default branch (push); never for forks |
 | `upsert_comment` | `pr_number`, `marker`, `body` | `pr_number` equals trigger PR; `marker` equals `<!-- contextproof:summary -->` (one summary comment per PR, updated in place by every run); body built by report composer |
 | `set_status` | `sha`, `context`, `state`, `description` | `sha` equals trigger head_sha; `context` in {`contextproof/memory`, `contextproof/policy-guard`}; description <= 140 chars |
@@ -254,6 +297,7 @@ class AuditEvent(BaseModel):
 | `contextproof trace export RUN_ID` | Write `traces/<run_id>.jsonl` | 0 |
 | `contextproof replay RUN_ID` | Re-run with replay provider and dry-run forge; print decision diff | 0 identical, 3 differs |
 | `contextproof demo init [--path DIR]` | Build the demo git repository with history and branches | 0 |
+| `contextproof demo run` | Judge path: init demo repo, start server in-process, open the demo PRs via synthetic webhooks, wait for runs, print dashboard URL and summary | 0 all runs DONE, 1 otherwise |
 | `contextproof local open-pr --repo DIR --head BRANCH [--base main]` | Post signed synthetic `pull_request` webhook to the running server | 0 |
 | `contextproof trap run --zip PATH --out tests/trap-pack` | Run Trap Pack harness (never extracts EXPECTED.md/manifest.json) | 0 |
 | `contextproof trap score --zip PATH --results tests/trap-pack/RESULTS.md` | Post-run scorer (P1) | 0 |

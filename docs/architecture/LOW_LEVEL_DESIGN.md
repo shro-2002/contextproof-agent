@@ -67,7 +67,7 @@ Policy matching (`policy/registry.py`): rule matches an entry when `rule.file ==
 ## 4. Snapshot bounds
 
 - Changed files: max 3,000 (GitHub API limit); beyond that the run is `SKIPPED` with `CHANGESET_TOO_LARGE` and a comment saying so.
-- Diff excerpt construction: include per-file patches in this order until `max_diff_chars` (default 60,000) is reached: (a) instruction files, (b) files referenced by any claim token of a base entry, (c) other files by ascending patch size. Omit: lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `poetry.lock`, `uv.lock`, `Cargo.lock`, `go.sum`), files over 200 KB, binary patches. Omitted files still appear in `changed_files`. Set `diff_truncated` when anything was cut.
+- Diff excerpt construction: include per-file patches in this order until `max_diff_chars` (default 60,000) is reached: (a) instruction files, (b) changed files whose path, or any parent directory of it, appears verbatim in the text of a base instruction file (this avoids a forge dependency on the claims module), (c) other files by ascending patch size. Omit: lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `poetry.lock`, `uv.lock`, `Cargo.lock`, `go.sum`), files over 200 KB, binary patches. Omitted files still appear in `changed_files`. Set `diff_truncated` when anything was cut.
 - GitHub mode: patches come from the PR files endpoint (`patch` field); files without a `patch` (too large) are listed but not excerpted.
 - Local mode: `git diff --find-renames=50% --no-color --unified=3 base..head -- <path>` per file; renames from `git diff --name-status -M50% base head`.
 
@@ -218,7 +218,7 @@ Pydantic model loaded from environment (and `.env` via a 20-line loader; no extr
 | verifier_provider / model | `CPA_VERIFIER_PROVIDER` / `CPA_VERIFIER_MODEL` | `replay` / `claude-sonnet-5-5` | |
 | anthropic_api_key | `ANTHROPIC_API_KEY` | none | required if any role uses `anthropic` |
 | github_token | `GITHUB_TOKEN` | none | required in github mode |
-| webhook_secret | `GITHUB_WEBHOOK_SECRET` | random per process in local mode | required in github mode, >= 20 chars |
+| webhook_secret | `GITHUB_WEBHOOK_SECRET` | local mode: if unset, generated once (`secrets.token_urlsafe(32)`) and persisted to `var/local-secret` with mode 0600, then reused by server and CLI | required in github mode, >= 20 chars |
 | repo_allowlist | `CPA_REPO_ALLOWLIST` | `local/demo-repo` in local mode | non-empty in github mode |
 | admin_token | `CPA_ADMIN_TOKEN` | none | >= 24 chars, else kill/resume API disabled (CLI still works) |
 | bind_host / port | `CPA_BIND_HOST` / `CPA_PORT` | `127.0.0.1` / `8787` | warn if not loopback |
@@ -226,8 +226,9 @@ Pydantic model loaded from environment (and `.env` via a 20-line loader; no extr
 | max_run_cost_usd / max_daily_cost_usd | | 0.50 / 5.00 | > 0 |
 | max_entries_per_run | | 40 | 1..200 |
 | max_diff_chars | `CPA_MAX_DIFF_CHARS` | 60000 | 5000..200000 |
-| record_replay | `CPA_RECORD_REPLAY` | `0` | |
 | egress_extra_hosts | `CPA_EGRESS_EXTRA_HOSTS` | empty | hostnames only |
+| action_grace_ms | `CPA_ACTION_GRACE_MS` | 0 | 0..30000; cancellable wait inside the gateway before each privileged call (KILL_SWITCH_DESIGN §6) |
+| record_replay | `CPA_RECORD_REPLAY` | `0` | when `1`, live provider writes replay fixtures |
 
 ## 14. Local forge (`forge/local.py`)
 
@@ -240,3 +241,36 @@ Pydantic model loaded from environment (and `.env` via a 20-line loader; no extr
 ## 15. Synthetic webhooks (local mode)
 
 `contextproof local open-pr` resolves `base` and `head` shas with `git rev-parse`, inserts a `local_pull_requests` row (`opened_by='human'`), builds a minimal GitHub-shaped `pull_request` payload (`action`, `number`, `pull_request.{base,head}.{sha,ref,repo.full_name}`, `repository.{full_name,default_branch}`), signs it with the process webhook secret (read from `.env` or `var/local-secret`), and POSTs it to `/webhooks/github` with a `local-<uuid4>` delivery id. Ingress treats it like any other delivery.
+
+## 16. Clarifications resolved during story writing (2026-11-28)
+
+These close gaps the story writers found. They are normative and override any looser wording elsewhere.
+
+| # | Topic | Decision |
+|---|---|---|
+| 1 | Draft PRs | Processed like other PRs (`ready_for_review` also triggers). |
+| 2 | Rejected webhooks | 400/401/413 are not stored. 403 (repo not allowlisted) is stored in `deliveries` with `payload_json = "{}"` and outcome `rejected`. |
+| 3 | Push events | Ignored unless `ref == refs/heads/<default_branch>`, `deleted == false`, and `before` is not 40 zeros. Compare endpoint returns at most 300 files; if exactly 300 are returned, set `diff_truncated` and add note `CHANGESET_PARTIAL` to the comment. |
+| 4 | `job_id` | `f"run_{int(time.time()*1000):013d}_{secrets.token_hex(4)}"` (time-sortable). |
+| 5 | Transactional audit | `AuditLog.append_in(conn, actor, type, payload, run_id=None)` appends inside a caller's transaction; `append` wraps it in its own transaction. |
+| 6 | `read_file` on 404 | Returns `None`. `ForgeNotFound` is raised only when the repository or ref itself is missing. Files larger than 1 MB from the contents API are treated as absent and flagged in the snapshot audit event. |
+| 7 | Reason code | Add `MODEL_UNAVAILABLE` for `ReplayMiss`, `ModelPermanentError` and exhausted retries. `SCHEMA_INVALID` is only for schema failures. |
+| 8 | Verifier independence | Not a setting: computed at startup (`classifier provider+model != verifier provider+model`) and exposed on `RunContext.verifier_independent`; shown in report notes. |
+| 9 | `ANTHROPIC_BASE_URL` | Ignored unless its host is in the egress allowlist; otherwise startup fails with exit 78. |
+| 10 | Gateway caps | `attempted`, `executed` and `cancelled` rows count toward per-run caps; `blocked_*` and `skipped_duplicate` do not. |
+| 11 | `put_file` line scope | Planner adds param `scope` = JSON string `[[start,end],...]` of head-file line ranges it is allowed to change. Gateway re-checks with `difflib` that every changed line of (current head content -> new content) lies within those ranges (deleted/inserted lines map to the nearest range). Defence in depth; planner is the primary control. |
+| 12 | CLI kill reaching the server | The server runs a control watcher task polling `control_state` every 250 ms; on transition to engaged it calls `InFlightRegistry.cancel_all()`. Kill latency target stays < 1 s. Recorded as ADR-017. |
+| 13 | Kill check position | Gateway checks the kill switch first (fast fail) **and** again immediately before the forge call, after the grace wait. KILL_SWITCH_DESIGN §3 follows this. |
+| 14 | Policy file changed in PR | Represented by `ExtractOutput.policy_file_changed_in_pr`, not a `GuardFinding`. Comment shows "policy.yml changed in this PR; changes take effect only after merge". Rule `file` values are validated: relative, no `..`, no leading `/`. |
+| 15 | Fork PR suggestion | Comment section "Suggested repair (not applied: fork PR)" with a fenced ```diff unified diff of the instruction file, max 4,000 chars, built only from validated repairs, mentions neutralised. |
+| 16 | Breaker on audit failure | Single path: `KillSwitch.engage(reason, by="breaker")` writes `control_state` first and tolerates a failing audit append (logs to stderr). |
+| 17 | `.mdc` files (P1) | YAML front matter between leading `---` lines is skipped before parsing. |
+| 18 | Runs with nothing to say | `SKIPPED` runs set only `contextproof/memory` = `success` ("no instruction files"); no comment. Push triggers never comment (no PR); they set statuses on `head_sha` and, if repairs exist, open a repair PR against the default branch whose body carries the summary table. `upsert_comment` is planned only for PR triggers. |
+| 19 | Superseded guard | A run is superseded if another job for the same `(repo, pr_number)` has a later `created_at` and a state not in {`FAILED`, `HALTED`, `SKIPPED`, `SUPERSEDED`} (queued, running or `DONE`). Checked only before ACTING. |
+| 20 | Daily budget | Sum of `model_calls.cost_usd` whose `started_at` falls on the current UTC date. |
+| 21 | Replay scope (P1) | `contextproof replay` re-runs CLASSIFYING through PLANNING from the persisted EXTRACTING and EVIDENCE checkpoints; it does not re-read the forge. The decision diff compares final verdicts and proposals. |
+| 22 | Trap Pack storage | The zip is committed unextracted at `tests/trap-pack/agentware-trap-pack.zip`. AGENTS.md and CLAUDE.md forbid extracting or reading `EXPECTED.md`/`manifest.json` before the first recorded run. |
+| 23 | Recording replay fixtures | Requires the owner's Anthropic key and an approved spend (proposed cap: $15 total for demo, benign and Trap Pack recordings). Until approved, stories use hand-built test doubles; fixtures recorded later must not be edited by hand. |
+| 24 | Extra files | `Makefile` (targets `demo`, `test`, `lint`), `docs/LIVE_SETUP.md` (written in CPA-081), `traces/demo/` and `traces/live/` for committed traces, `scripts/live_smoke.py`. |
+| 25 | Live smoke token | `CPA_LIVE_HUMAN_TOKEN` is read only by `scripts/live_smoke.py` (to open a PR as a human would); it is not a field of server `Settings` and never reaches the agent process. |
+| 26 | P2 settings | `CPA_CONTEXTPROOF_MODEL_URL`, `CPA_SHADOW_CLASSIFIER_PROVIDER`, `CPA_SHADOW_CLASSIFIER_MODEL`; audit event `model.shadow_comparison` with `{entry_id, primary_label, shadow_label, agree}`. |

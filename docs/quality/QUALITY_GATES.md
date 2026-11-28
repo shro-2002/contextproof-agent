@@ -1,0 +1,24 @@
+# Quality gates
+
+A gate is a check that blocks merge to `main` (G1-G6) or blocks submission (G7-G8). Commands assume `uv`.
+
+| Gate | Check | Command | Blocks |
+|---|---|---|---|
+| G1 Lint and format | Ruff lint and format clean | `uv run ruff check . && uv run ruff format --check .` | merge |
+| G2 Tests | Full unit, architecture, security and integration suites pass | `uv run pytest -q` | merge |
+| G3 Architecture rules | Gateway-only writes; egress-only `httpx`; provider-only `anthropic`; no Trap Pack text in `src/` (P1 contamination test) | part of G2 | merge |
+| G4 Security tests | SEC-01..SEC-20 for merged stories, invariant tests | `uv run pytest -q tests/security` | merge |
+| G5 Secrets | No secrets in tree or history | `git log -p \| grep -E "ghp_\|github_pat_\|sk-ant-\|AKIA"` returns nothing; `gitleaks detect` if available | merge |
+| G6 Contracts | Changes to API_CONTRACTS, MODEL_PROVIDER_INTERFACE, DATA_ARCHITECTURE or LLD come with an ADR entry | review checklist | merge |
+| G7 Release acceptance | ACCEPTANCE_TEST_PLAN §1-§2 pass; PERMISSION_MODEL §6 checklist done | `uv run pytest -q && uv run contextproof benign run && uv run contextproof demo run` | submission |
+| G8 Packaging | SUBMISSION_CHECKLIST complete; clean-machine time recorded; video linked; repo public | manual | submission |
+
+Optional automation: a GitHub Actions workflow running G1, G2 and G5 on push. If added, its file must not be writable by the agent (the agent's token has no Workflows permission anyway).
+
+## Coverage gate
+
+Reported, not blocking, during R2-R4 (time pressure); target 80% line / 75% branch, 90% on security modules. Shortfalls are listed in README "honest limits".
+
+## Dependency hygiene
+
+`uv lock` committed; `uv run --with pip-audit pip-audit` before submission; any high or critical finding fixed or documented.
