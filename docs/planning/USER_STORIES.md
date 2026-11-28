@@ -8,8 +8,8 @@ Sizes: S 1.5 h, M 3.5 h, L 7 h of Sonnet time including tests.
 
 | ID | Title | Lane | P | Size | Depends on | Status |
 |---|---|---|---|---|---|---|
-| WP-01 | Walking skeleton (scaffold, `cli/`, contracts, `run_git`, fakes, stub stages, gate test) | S0 | P0 | M | none | todo |
-| WP-02 | Store (DB executor, schema, jobs and attempts, transition table) | S0 | P0 | M | 01 | todo |
+| WP-01 | Walking skeleton (scaffold, `cli/`, contracts, `run_git`, fakes, stub stages, gate test) | S0 | P0 | M | none | done |
+| WP-02 | Store (DB executor, schema, jobs and attempts, transition table) | S0 | P0 | M | 01 | done |
 | WP-03 | Instruction discovery and entry extraction | 1 Truth | P0 | M | 01 | todo |
 | WP-04 | Claim tokens and deterministic evidence | 1 Truth | P0 | M | 03 | todo |
 | WP-05 | Policy registry (default branch) and structural guard | 1 Truth | P0 | M | 03 | todo |
@@ -40,6 +40,19 @@ Sizes: S 1.5 h, M 3.5 h, L 7 h of Sonnet time including tests.
 | WP-P1d | Extra formats, table rows, long-entry splitting | P1 | P1 | S | 03 | todo |
 
 Totals: P0 26 (S 3, M 16, L 7; 109.5 h), P1 4 (S 4; 6 h). Gate V1 = WP-02 to WP-11 and WP-13 to WP-15 merged with the V1 checks (IMPLEMENTATION_ROADMAP.md).
+
+## Completion evidence
+
+Recorded by the merging session. All results are from `main` at `ee1511e`, 2026-11-28.
+
+| Package | Commits | Evidence |
+|---|---|---|
+| WP-01 | `351ebbf`, `f7477e1`, `ee1511e` | AC1-AC8 pass; skeleton gate 6 passed; hostile-config run 28 passed; about 0.2 h against 3.5 h |
+| WP-02 | `266a6f3`, `ee1511e` | AC1-AC12 pass (AC10: no timeout logic exists until WP-11); cancellation suites 25 of 25 repeats; about 0.2 h against 3.5 h |
+
+Gates on `main`: ruff clean; 180 tests passed; G4 `tests/security` 35 passed (SEC-12a, SEC-18 hostile configuration); gitleaks and token-pattern scan clean; 37 black-box probes passed; 19 of 19 removed protections caused a test failure; clean clone 180 passed. Advisory mypy: 15 findings, all gateway parameter narrowing (WP-10 AC15).
+
+Known stub limits until the owning package merges: gateway checks (WP-10), hash-chained audit log (WP-08), kill switch (WP-09), job recovery (WP-11), model-input redaction (WP-13, WP-18).
 
 Owner tasks OWN-1 to OWN-5 are in TASK_BREAKDOWN.md §4. Recording replay fixtures is part of OWN-3, not a package.
 
