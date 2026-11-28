@@ -14,12 +14,22 @@ from functools import partial
 from pathlib import Path
 from typing import TypeVar
 
+from contextproof_agent.domain.errors import ConfigError
 from contextproof_agent.store.migrate import apply_schema
 
 T = TypeVar("T")
 Operation = Callable[[sqlite3.Connection], T]
 Hook = Operation[None]
 BUSY_TIMEOUT_MS = 5000
+Pragma = tuple[str, str | int, str | int]  # name, value to set, value expected back
+READ_PRAGMAS: tuple[Pragma, ...] = (("busy_timeout", BUSY_TIMEOUT_MS, BUSY_TIMEOUT_MS),)
+# recursive_triggers: without it REPLACE removes audit rows without firing the delete trigger.
+WRITE_PRAGMAS: tuple[Pragma, ...] = (
+    *READ_PRAGMAS,
+    ("journal_mode", "WAL", "wal"),
+    ("foreign_keys", "ON", 1),
+    ("recursive_triggers", "ON", 1),
+)
 
 logger = logging.getLogger(__name__)
 
@@ -28,15 +38,22 @@ def utc_now_iso() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _apply_pragmas(conn: sqlite3.Connection, pragmas: tuple[Pragma, ...]) -> None:
+    """Set each pragma and read it back; refuse to run on a connection that ignored one."""
+    for name, setting, expected in pragmas:
+        conn.execute(f"PRAGMA {name}={setting}")
+        actual = conn.execute(f"PRAGMA {name}").fetchone()[0]
+        if actual != expected:
+            conn.close()
+            raise ConfigError("CPA_DB_PATH", f"PRAGMA {name} is {actual!r}, need {expected!r}")
+
+
 def _open(path: Path, *, readonly: bool) -> sqlite3.Connection:
     target = f"{path.resolve().as_uri()}?mode=ro" if readonly else str(path)
     # isolation_level=None: autocommit, so every transaction is explicit.
     conn = sqlite3.connect(target, uri=readonly, isolation_level=None)
     conn.row_factory = sqlite3.Row
-    conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
-    if not readonly:
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA foreign_keys=ON")
+    _apply_pragmas(conn, READ_PRAGMAS if readonly else WRITE_PRAGMAS)
     return conn
 
 

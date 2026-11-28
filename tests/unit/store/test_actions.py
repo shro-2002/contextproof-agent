@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 
 import pytest
@@ -157,3 +158,64 @@ async def test_large_action_params_stored_as_hash(actions, run_id):
         "length": len(LARGE),
     }
     assert (params["pr_number"], params["title"]) == (7, "t")
+
+
+DISPATCHED = ["attempted", "cancel_requested", "cancel_outcome_unknown"]
+NOTHING_SENT = ["cancelled", "blocked_policy", "blocked_kill_switch", "skipped_duplicate"]
+
+
+async def dispatched(actions, run_id, status):
+    await attempt(actions, run_id, "k1")
+    await actions.mark_sent("k1")
+    if status != "attempted":
+        await actions.mark_outcome("k1", outcome("k1", status))
+
+
+@pytest.mark.parametrize("status", [*DISPATCHED, "failed", "cancelled_before_effect"])
+async def test_sent_row_guards(actions, run_id, status):
+    await dispatched(actions, run_id, status)
+    before = await actions.get("k1")
+    assert before.sent is True
+
+    for claim in NOTHING_SENT:
+        with pytest.raises(PolicyViolation):
+            await actions.mark_outcome("k1", outcome("k1", claim))
+    if status in DISPATCHED:
+        with pytest.raises(PolicyViolation):
+            await attempt(actions, run_id, "k1", {"state": "failure"})
+    assert await actions.get("k1") == before
+
+
+async def test_crashed_dispatch_closed_as_failed_then_retaken(actions, run_id):
+    """ADR-023: reconciliation found no effect, so the gateway closes and retakes the row."""
+    await dispatched(actions, run_id, "attempted")
+    await actions.mark_outcome("k1", outcome("k1", "failed"))
+    await attempt(actions, run_id, "k1")
+    row = await actions.get("k1")
+    assert (row.status, row.sent) == ("attempted", False)
+
+
+@pytest.mark.parametrize("status", DISPATCHED)
+async def test_unsent_row_can_be_retaken(actions, run_id, status):
+    await attempt(actions, run_id, "k1")
+    if status != "attempted":
+        await actions.mark_outcome("k1", outcome("k1", status))
+    await attempt(actions, run_id, "k1")
+    assert (await actions.get("k1")).status == "attempted"
+
+
+@pytest.mark.parametrize("resolved", ["cancelled_before_effect", "failed"])
+async def test_sent_row_can_be_retaken_after_a_resolving_outcome(actions, run_id, resolved):
+    await dispatched(actions, run_id, "cancel_requested")
+    await actions.mark_outcome("k1", outcome("k1", resolved))
+    await attempt(actions, run_id, "k1")
+    assert (await actions.get("k1")).status == "attempted"
+
+
+async def test_concurrent_retakes_never_clear_a_sent_row(actions, run_id):
+    await dispatched(actions, run_id, "attempted")
+    results = await asyncio.gather(
+        *(attempt(actions, run_id, "k1") for _ in range(20)), return_exceptions=True
+    )
+    assert all(isinstance(result, PolicyViolation) for result in results)
+    assert (await actions.get("k1")).sent is True

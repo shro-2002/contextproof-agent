@@ -5,9 +5,6 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
 
-REPO_PART_PATTERN = r"^[A-Za-z0-9_.-]{1,100}$"
-SHA_PATTERN = r"^[0-9a-f]{40}$"
-
 
 def _reject_option_like(ref: str) -> str:
     if not ref or ref.startswith("-"):
@@ -15,8 +12,8 @@ def _reject_option_like(ref: str) -> str:
     return ref
 
 
-RepoPart = Annotated[str, StringConstraints(pattern=REPO_PART_PATTERN)]
-Sha = Annotated[str, StringConstraints(pattern=SHA_PATTERN)]
+RepoPart = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.-]{1,100}$")]
+Sha = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
 RefName = Annotated[str, AfterValidator(_reject_option_like)]
 
 
@@ -206,8 +203,7 @@ class ActionOutcome(FrozenModel):
 
 
 class ModelUsage(FrozenModel):
-    """MPI section 2 type; defined here to avoid an import cycle with model/provider.py."""
-
+    # MPI section 2 type, defined here to avoid an import cycle with model/provider.py.
     provider: str
     model: str
     input_tokens: int
@@ -289,11 +285,14 @@ class ControlState(FrozenModel):
     changed_by: Literal["operator", "breaker", "startup"]
 
 
+Actor = Literal["system", "model", "policy", "gateway", "operator", "breaker"]
+
+
 class AuditEvent(FrozenModel):
     seq: int
     run_id: str | None
     ts: str
-    actor: Literal["system", "model", "policy", "gateway", "operator", "breaker"]
+    actor: Actor
     type: str
     payload: dict
     prev_hash: str

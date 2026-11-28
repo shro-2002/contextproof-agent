@@ -22,14 +22,16 @@ def write_script(path, body):
 
 
 async def scripted_repo(repo, marker):
+    # HOME is handed to git so that only the isolation settings keep its config out.
+    env = FIXED_DATES | {"HOME": os.environ["HOME"]}
     repo.mkdir()
     await run_git(["init", "-q", "-b", "main"], repo_dir=repo)
     write_script(repo / ".git" / "hooks" / "pre-commit", f"touch {marker}")
     outputs = []
     for content in ("one\n", "two\n"):
         (repo / "a.txt").write_text(content)
-        await run_git(["add", "a.txt"], repo_dir=repo)
-        await run_git(["commit", "-q", "-m", content], repo_dir=repo, extra_env=FIXED_DATES)
+        await run_git(["add", "a.txt"], repo_dir=repo, extra_env=env)
+        await run_git(["commit", "-q", "-m", content], repo_dir=repo, extra_env=env)
     outputs.append(await run_git(["diff", *DIFF_FLAGS, "HEAD~1", "HEAD"], repo_dir=repo))
     tree = (await run_git(["write-tree"], repo_dir=repo)).strip().decode()
     outputs.append(
@@ -37,7 +39,7 @@ async def scripted_repo(repo, marker):
             ["commit-tree", tree, "-p", "HEAD", "-F", "-"],
             repo_dir=repo,
             input=b"plumbing\n",
-            extra_env=FIXED_DATES,
+            extra_env=env,
         )
     )
     return outputs
@@ -50,8 +52,11 @@ async def test_run_git_isolated_env(tmp_path, monkeypatch):
     marker = tmp_path / "hook-ran"
     write_script(hostile_home / "hooks" / "pre-commit", f"touch {marker}")
     write_script(hostile_home / "external", f"touch {marker}; echo hijacked")
+    (hostile_home / "attributes").write_text("* filter=evil\n")
     (hostile_home / ".gitconfig").write_text(
         f"[core]\n\tpager = {hostile_home}/external\n\thooksPath = {hostile_home}/hooks\n"
+        f"\tattributesFile = {hostile_home}/attributes\n"
+        f'[filter "evil"]\n\tclean = {hostile_home}/external\n'
         f"[diff]\n\texternal = {hostile_home}/external\n[commit]\n\tgpgsign = true\n"
     )
     monkeypatch.setenv("HOME", str(clean_home))

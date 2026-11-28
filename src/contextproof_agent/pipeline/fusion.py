@@ -1,5 +1,7 @@
 """Decision fusion. WP-01 stub: agreement only, never a repair; owner WP-06."""
 
+from typing import Literal
+
 from contextproof_agent.domain.models import (
     ClassifyStageOutput,
     EvidenceBundle,
@@ -12,7 +14,8 @@ from contextproof_agent.domain.models import (
 
 
 def _final(verdict: Verdict, agrees: bool | None) -> FinalVerdict:
-    label, source, reason = verdict.label, "classifier_valid", "CLASSIFIER_VALID"
+    source: Literal["classifier+verifier", "classifier_valid", "downgraded"] = "classifier_valid"
+    label, reason = verdict.label, "CLASSIFIER_VALID"
     if agrees:
         source, reason = "classifier+verifier", "NO_DETERMINISTIC_REPAIR"
     elif agrees is False:

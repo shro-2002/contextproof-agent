@@ -8,6 +8,7 @@ import json
 from contextproof_agent.actions.inflight import InFlightRegistry
 from contextproof_agent.audit.log import AuditLog
 from contextproof_agent.config import Settings
+from contextproof_agent.domain.errors import PolicyViolation
 from contextproof_agent.domain.models import ActionOutcome, ActionProposal, ActionType, RepoRef
 from contextproof_agent.forge.base import ForgePort
 from contextproof_agent.store.actions import ActionStore
@@ -40,6 +41,8 @@ class ActionGateway:
         }
         await self._audit.append("policy", "action.proposed", summary, run_id)
         job = await self._jobs.get(run_id)
+        if job is None:
+            raise PolicyViolation(f"unknown run {run_id}", run_id=run_id)
         forge_ref = await self._inflight.run(
             "forge_write", self._call(job.trigger.repo, proposal), label=proposal.action_type
         )

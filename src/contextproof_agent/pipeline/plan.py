@@ -72,7 +72,7 @@ async def run(ctx: RunContext) -> PlanOutput:
     stale = {v.entry_id for v in verdicts if v.label == Label.STALE_FACT}
     head = ctx.output("SNAPSHOTTING", Snapshot).instruction_files_head
     files = {e.file: head[e.file] for e in extract.base_entries if e.entry_id in stale}
-    proposals = ()
+    proposals: tuple[ActionProposal, ...] = ()
     if files and not ctx.trigger.is_fork:
         proposals = await _repair_proposals(ctx, await _view(ctx, verdicts), files)
     return PlanOutput(

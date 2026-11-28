@@ -13,6 +13,8 @@ RESTRICTED_IMPORTS = {
 }
 GIT_MODULE = "gitutil.py"
 GATEWAY_MODULE = "actions/gateway.py"
+# One place opens databases, so every writable connection gets the same safety pragmas.
+DATABASE_MODULE = "store/db.py"
 SPAWN_CALLS = {"create_subprocess_exec", "create_subprocess_shell", "Popen", "system"}
 SPAWN_CALLS |= {"check_output", "check_call"}
 
@@ -49,6 +51,15 @@ def uses_subprocess_run(node: ast.AST) -> bool:
     return isinstance(node.value, ast.Name) and node.value.id == "subprocess"
 
 
+def opens_database(node: ast.AST) -> bool:
+    if isinstance(node, ast.ImportFrom) and node.module == "sqlite3":
+        return any(alias.name in {"connect", "Connection"} for alias in node.names)
+    if not isinstance(node, ast.Call) or call_name(node) not in {"connect", "Connection"}:
+        return False
+    owner = getattr(node.func, "value", None)
+    return isinstance(owner, ast.Name) and owner.id == "sqlite3"
+
+
 def call_violations(node: ast.Call, module: str) -> list[str]:
     name = call_name(node)
     found = []
@@ -69,6 +80,8 @@ def check_file(path: Path, root: Path) -> list[str]:
             owner = RESTRICTED_IMPORTS.get(imported)
             if owner and module != owner:
                 found.append(f"import {imported} outside {owner}")
+        if opens_database(node) and module != DATABASE_MODULE:
+            found.append("database opened outside store/db.py")
         if uses_subprocess_run(node):
             found.append("subprocess.run")
         if isinstance(node, ast.Call):
@@ -96,6 +109,7 @@ def test_arch_checker_detects_fixture_violations(tmp_path):
         "    subprocess.run(['ls'])\n"
         "    await asyncio.create_subprocess_exec('git', 'push')\n"
         "    await asyncio.create_subprocess_shell('ls')\n"
+        "    sqlite3.connect('x.db')\n"
     )
     report = "\n".join(check_tree(tmp_path))
     for expected in (
@@ -105,6 +119,7 @@ def test_arch_checker_detects_fixture_violations(tmp_path):
         "subprocess.run",
         "git started outside gitutil",
         "shell subprocess",
+        "database opened outside",
     ):
         assert expected in report
 

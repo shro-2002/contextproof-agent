@@ -31,9 +31,13 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     try:
         load_settings()  # invalid configuration stops every command, --version included
-    except ConfigError as err:
+        return _dispatch(argv)
+    except ConfigError as err:  # also raised later, for example by the database at open
         print(f"configuration error: {err}", file=sys.stderr)
         return EXIT_CONFIG
+
+
+def _dispatch(argv: list[str] | None) -> int:
     parser = _build_parser()
     try:
         args = parser.parse_args(argv)

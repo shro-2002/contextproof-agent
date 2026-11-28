@@ -104,3 +104,24 @@ def test_cli_discovers_group_modules(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(cli, "__path__", [*cli.__path__, str(plugin_dir)])
     assert cli.main(["foo"]) == 42
+
+
+def test_config_error_from_a_command_exits_78(tmp_path, monkeypatch, capsys):
+    plugin_dir = tmp_path / "plugins78"
+    plugin_dir.mkdir()
+    (plugin_dir / "broken.py").write_text(
+        textwrap.dedent(
+            """
+            from contextproof_agent.domain.errors import ConfigError
+
+            def fail(args):
+                raise ConfigError("CPA_DB_PATH", "pragma mismatch")
+
+            def register(subparsers):
+                subparsers.add_parser("broken").set_defaults(handler=fail)
+            """
+        )
+    )
+    monkeypatch.setattr(cli, "__path__", [*cli.__path__, str(plugin_dir)])
+    assert cli.main(["broken"]) == 78
+    assert "CPA_DB_PATH" in capsys.readouterr().err

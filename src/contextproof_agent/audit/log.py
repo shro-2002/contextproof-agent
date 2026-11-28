@@ -7,7 +7,7 @@ import asyncio
 import sqlite3
 from collections.abc import Sequence
 
-from contextproof_agent.domain.models import AuditEvent
+from contextproof_agent.domain.models import Actor, AuditEvent
 from contextproof_agent.store.db import Database
 
 UNCHAINED_HASH = "0" * 64
@@ -24,7 +24,7 @@ class AuditLog:
     def append_in(
         self,
         conn: sqlite3.Connection | None,
-        actor: str,
+        actor: Actor,
         type: str,
         payload: dict,
         run_id: str | None = None,
@@ -39,7 +39,7 @@ class AuditLog:
         return event
 
     async def append(
-        self, actor: str, type: str, payload: dict, run_id: str | None = None
+        self, actor: Actor, type: str, payload: dict, run_id: str | None = None
     ) -> AuditEvent:
         return self.append_in(None, actor, type, payload, run_id)
 

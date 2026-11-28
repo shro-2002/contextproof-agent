@@ -1,6 +1,8 @@
 """Action rows (DATA_ARCHITECTURE section 2, API_CONTRACTS section 3.1).
 
 A row recording a real effect (`executed`, `executed_before_cancel`) is immutable.
+A row whose request may have left the process (`sent` and not yet resolved) cannot be
+retaken, and a sent row can never be recorded as "nothing was sent".
 """
 
 import hashlib
@@ -15,6 +17,11 @@ from contextproof_agent.store.db import Database, Hook
 MAX_STORED_VALUE_BYTES = 64 * 1024
 _HAS_EFFECT = "('executed', 'executed_before_cancel')"
 _UNCOUNTED = "('blocked_policy', 'blocked_kill_switch', 'skipped_duplicate')"
+# API 3.1 step 7: these are reconciled before anything is executed again.
+_UNRESOLVED = "('attempted', 'cancel_requested', 'cancel_outcome_unknown')"
+_CLAIMS_NOTHING_SENT = frozenset(
+    {"cancelled", "blocked_policy", "blocked_kill_switch", "skipped_duplicate"}
+)
 
 
 class ActionRow(FrozenModel):
@@ -71,7 +78,8 @@ class ActionStore:
             " ON CONFLICT (idempotency_key) DO UPDATE SET job_id = excluded.job_id,"
             " params_json = excluded.params_json, status = 'attempted', sent = 0, detail = '',"
             " forge_ref = NULL, attempted_at = excluded.attempted_at, finished_at = NULL"
-            f" WHERE actions.status NOT IN {_HAS_EFFECT}",
+            f" WHERE actions.status NOT IN {_HAS_EFFECT}"
+            f" AND NOT (actions.sent = 1 AND actions.status IN {_UNRESOLVED})",
             (key, job_id, action_type, _params_json(params), self.db.now()),
             hook,
         )
@@ -89,10 +97,11 @@ class ActionStore:
         self, key: str, outcome: ActionOutcome, *, hook: Hook | None = None
     ) -> None:
         pending = outcome.status == "cancel_requested"
+        unsent_only = " AND sent = 0" if outcome.status in _CLAIMS_NOTHING_SENT else ""
         await self._change(
             key,
             "UPDATE actions SET status = ?, detail = ?, forge_ref = ?, finished_at = ?"
-            f" WHERE idempotency_key = ? AND status NOT IN {_HAS_EFFECT}",
+            f" WHERE idempotency_key = ? AND status NOT IN {_HAS_EFFECT}{unsent_only}",
             (outcome.status, outcome.detail, outcome.forge_ref,
              None if pending else self.db.now(), key),
             hook,
