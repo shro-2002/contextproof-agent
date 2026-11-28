@@ -174,6 +174,34 @@ async def test_graceful_shutdown_leaves_job_in_stage(boot, monkeypatch):
     assert names(second.forge).count("upsert_comment") == 1
 
 
+async def test_shutdown_during_the_grace_wait_stays_in_acting(boot):
+    """AC11 on the gateway's own grace wait, with no instrumentation."""
+    first = boot(CPA_ACTION_GRACE_MS="30000")
+    job_id = await enqueue(first)
+    stop = asyncio.Event()
+    worker = asyncio.create_task(first.worker.run_forever(stop))
+    async with asyncio.timeout(DEADLINE_S):
+        while not any(event.type == "action.pending" for event in first.audit.events):
+            await asyncio.sleep(0.01)
+
+    stop.set()
+    await asyncio.wait_for(worker, DEADLINE_S)
+
+    assert await state_of(first, job_id) == RunState.ACTING
+    assert first.forge.writes == []
+    query = "SELECT status, sent FROM actions"
+    rows = await first.db.read(lambda c: c.execute(query).fetchall())
+    assert [tuple(row) for row in rows] == [("cancelled", 0)]
+    assert "run.halted" not in [event.type for event in first.audit.events]
+    boot.restart(first)
+
+    second = boot(first.forge)
+    await second.worker.run_once()
+
+    assert await state_of(second, job_id) == RunState.DONE
+    assert names(second.forge).count("create_repair_branch") == 1
+
+
 async def test_shutdown_between_stages_starts_no_further_stage(boot):
     runtime = boot()
     job_id = await enqueue(runtime)
@@ -216,6 +244,8 @@ async def test_restart_reconciles_attempted_branch(boot):
     assert await state_of(second, job_id) == RunState.DONE
     assert RowGateway.reconciled == [branch.idempotency_key]
     assert "create_repair_branch" not in names(second.forge)
+    row = await second.actions.get(branch.idempotency_key)
+    assert (row.status, row.forge_ref) == ("executed", sha)
 
 
 async def test_rerun_halted_reaches_done(boot):

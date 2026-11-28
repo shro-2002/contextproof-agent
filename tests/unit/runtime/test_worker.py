@@ -24,6 +24,7 @@ from contextproof_agent.domain.models import (
     VerifyStageOutput,
 )
 from contextproof_agent.pipeline import classify
+from contextproof_agent.pipeline.report import SUMMARY_MARKER
 from contextproof_agent.runtime import wiring, worker
 from contextproof_agent.runtime.state_machine import RunState
 from tests.helpers.builders import SECRET, make_snapshot, make_trigger
@@ -96,6 +97,10 @@ async def finish(runtime, job_id: str):
 def statuses(runtime) -> list[tuple[str, str]]:
     writes = runtime.forge.writes
     return [(a["context"], a["state"]) for name, a in writes if name == "set_status"]
+
+
+def summary_comment(runtime) -> str:
+    return runtime.forge.comments[7, SUMMARY_MARKER][1]
 
 
 def raising(error):
@@ -374,6 +379,27 @@ async def test_no_second_repair_pr(boot):
     assert {(o.status, o.detail, o.forge_ref) for o in acted.outcomes} == {
         ("skipped_duplicate", "EXISTING_REPAIR_PR", existing)
     }
+    assert f"repair PR already open: {existing}" in summary_comment(runtime)
+
+
+async def test_worker_existing_repair_pr_same_repo_only(boot):
+    """AC19 through the worker: a fork or a look-alike head never counts as a repair PR."""
+    forked, lookalike = "contextproof/repair/pr-7-1234567", "contextproof/repair/pr-7-evil"
+    urls = ["local://attacker/pull/1", "local://local/demo-repo/pull/2"]
+    runtime, spies = boot()
+    runtime.forge.prs.update(zip((forked, lookalike), urls, strict=True))
+    runtime.forge.pr_head_repos[forked] = "attacker/demo-repo"
+
+    job = await finish(runtime, await enqueue(runtime))
+
+    assert job.state == RunState.DONE
+    assert [name for name, _ in runtime.forge.writes][:2] == [
+        "create_repair_branch",
+        "open_pull_request",
+    ]
+    assert spies["REPORTING"].runs[0][0] is None
+    comment = summary_comment(runtime)
+    assert "already open" not in comment and not any(url in comment for url in urls)
 
 
 async def test_terminal_run_exports_the_trace_and_survives_export_errors(boot):
@@ -410,7 +436,7 @@ async def test_tampered_repair_branch_fails_the_run(boot):
 
 
 async def test_stuck_read_stage_times_out_and_is_retried(boot, monkeypatch):
-    monkeypatch.setitem(worker.READ_TIMEOUT_S, RunState.EVIDENCE, 0.01)
+    monkeypatch.setitem(worker.STAGE_TIMEOUT_S, RunState.EVIDENCE, 0.01)
 
     async def hang(ctx):
         await asyncio.Event().wait()
@@ -420,6 +446,22 @@ async def test_stuck_read_stage_times_out_and_is_retried(boot, monkeypatch):
     job = await finish(runtime, await enqueue(runtime))
 
     assert (job.state, job.resume_stage) == (RunState.RETRY_WAIT, "EVIDENCE")
+
+
+async def test_extracting_timeout_fails_the_run_without_a_retry(boot, monkeypatch):
+    assert worker.STAGE_TIMEOUT_S[RunState.EXTRACTING] == 60
+    monkeypatch.setitem(worker.STAGE_TIMEOUT_S, RunState.EXTRACTING, 0.01)
+
+    async def hang(ctx):
+        await asyncio.Event().wait()
+
+    runtime, spies = boot(before={"EXTRACTING": hang})
+
+    job = await finish(runtime, await enqueue(runtime))
+
+    assert (job.state, job.resume_stage) == (RunState.FAILED, None)
+    assert job.reason_code == "UNEXPECTED_ERROR"
+    assert len(spies["EXTRACTING"].runs) == 1 and spies["EVIDENCE"].runs == []
 
 
 async def test_delivered_forge_and_trace_modules_are_wired(tmp_path, monkeypatch):

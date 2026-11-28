@@ -38,7 +38,11 @@ def boot(tmp_path, monkeypatch):
         )
         monkeypatch.setattr(wiring, "STAGES", stages)
         settings = load_settings(
-            {"GITHUB_WEBHOOK_SECRET": SECRET, "CPA_DB_PATH": str(tmp_path / "fault.db")}
+            {
+                "GITHUB_WEBHOOK_SECRET": SECRET,
+                "CPA_DB_PATH": str(tmp_path / "fault.db"),
+                "CPA_ACTION_GRACE_MS": "0",
+            }
         )
         runtime = wiring.build_runtime(
             settings, forge=FakeForge(make_snapshot()), provider=ScriptedProvider()

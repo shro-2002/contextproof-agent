@@ -12,7 +12,6 @@ from pydantic import BaseModel
 from contextproof_agent.control.killswitch import KillSwitch
 from contextproof_agent.domain.errors import (
     ActionCancelled,
-    BranchTampered,
     ForgeRetryableError,
     KillSwitchEngaged,
     ModelError,
@@ -42,8 +41,9 @@ from contextproof_agent.store.jobs import Job, JobStore, idempotency_key
 
 IDLE_POLL_S = 0.25
 RUN_TIMEOUT_S = 15 * 60
-# ASM section 2. The pure stages run synchronously and cannot be interrupted, so are untimed.
-READ_TIMEOUT_S = {RunState.SNAPSHOTTING: 60, RunState.EVIDENCE: 60}
+# ASM section 2. PLANNING runs on the event loop and cannot be interrupted, so it is untimed.
+STAGE_TIMEOUT_S = {RunState.SNAPSHOTTING: 60, RunState.EXTRACTING: 60, RunState.EVIDENCE: 60}
+FORGE_READ_STAGES = (RunState.SNAPSHOTTING, RunState.EVIDENCE)
 MODEL_STAGES = (RunState.CLASSIFYING, RunState.VERIFYING)
 WRITE_STAGES = (RunState.ACTING, RunState.REPORTING)
 OUTPUT_MODELS: dict[str, type[BaseModel]] = dict(
@@ -56,7 +56,6 @@ OUTPUT_MODELS: dict[str, type[BaseModel]] = dict(
 )  # fmt: skip
 END_EVENTS = {state: f"run.{state.lower()}" for state in TERMINAL_STATES}
 EXISTING_REPAIR_PR = "EXISTING_REPAIR_PR"
-BRANCH_TAMPERED = "BRANCH_TAMPERED"
 NEWER_HEAD = (
     "SELECT 1 FROM jobs WHERE repo = ? AND pr_number = ? AND job_key != ? AND created_at > ?"
     " AND state NOT IN ('FAILED', 'HALTED', 'SKIPPED', 'SUPERSEDED') LIMIT 1"
@@ -303,13 +302,16 @@ class Worker:
                 await self._sync_cost(ctx)
 
     async def _run_stage(self, stage: Stage, ctx: RunContext) -> BaseModel:
-        limit = READ_TIMEOUT_S.get(stage.name)
+        limit = STAGE_TIMEOUT_S.get(stage.name)
         if limit is None:
             return await stage.run(ctx)
         try:
             async with asyncio.timeout(limit):
                 return await stage.run(ctx)
         except TimeoutError as err:
+            if stage.name not in FORGE_READ_STAGES:
+                # Pure stage: no retry, because its abandoned thread is still running.
+                raise
             raise ForgeRetryableError(f"{stage.name} exceeded {limit} s") from err
 
     def _degrades(self, err: Exception, attempt: int) -> bool:
@@ -375,9 +377,6 @@ class Worker:
                 proposals = ctx.output(state, PlanOutput).proposals
                 return RunState.ACTING if proposals else RunState.REPORTING
             case RunState.ACTING:
-                outcomes = ctx.output(state, ActOutput).outcomes
-                if any(o.detail == BRANCH_TAMPERED for o in outcomes):
-                    raise BranchTampered("the repair branch moved after it was created")
                 return RunState.REPORTING
             case _:
                 return RunState.DONE
