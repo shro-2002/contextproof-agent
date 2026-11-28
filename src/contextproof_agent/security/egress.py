@@ -61,11 +61,14 @@ class _AllowlistTransport(httpx.AsyncBaseTransport):
 
     async def _block(self, request: httpx.Request) -> NoReturn:
         # Query, userinfo, headers and body may carry secrets and are never recorded. The path
-        # goes to the audit writer only: it redacts loaded values, which are unknown here.
-        host = redact(request.url.raw_host.decode("ascii"), ())
+        # goes to the audit event only, never to the log or the error. DATA section 4 requires
+        # redaction here as well as in the audit writer.
+        loaded_secrets = () if self._audit is None else self._audit.secrets
+        host = redact(request.url.raw_host.decode("ascii"), loaded_secrets)
         logger.warning("egress blocked: %r host=%r", request.method, host)
         if self._audit is not None:
-            details = {"host": host, "method": request.method, "path": redact(request.url.path, ())}
+            path = redact(request.url.path, loaded_secrets)
+            details = {"host": host, "method": request.method, "path": path}
             await self._audit.append("gateway", "egress.blocked", details)
         raise EgressBlocked(
             f"egress blocked: {request.method} {host}", host=host, method=request.method

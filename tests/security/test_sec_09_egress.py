@@ -1,16 +1,22 @@
 """SEC-09 egress (THREAT_MODEL T09, invariant 5)."""
 
+import asyncio
+
 import httpx
 import pytest
 
+from contextproof_agent.audit.log import AuditLog
 from contextproof_agent.domain.errors import EgressBlocked
 from contextproof_agent.security.egress import DEFAULT_ALLOWED_HOSTS, EgressClient
+from contextproof_agent.store.db import Database
 
 TOKEN = "ghp" + "_" + "s" * 36
 
 
 class RecordingAudit:
     """Stands in for AuditLog.append."""
+
+    secrets: tuple[str, ...] = ()
 
     def __init__(self, error: Exception | None = None) -> None:
         self.events: list[tuple] = []
@@ -71,13 +77,32 @@ async def test_sec_09_token_in_blocked_path_redacted():
 
 
 async def test_sec_09_blocked_path_kept_out_of_log_and_error(caplog):
-    """Only the audit writer knows the loaded values, so only the audit event gets the path."""
+    """The path may carry data no rule recognises, so it goes to the audit event only."""
     audit, loaded = RecordingAudit(), "loaded-" + "value-canary"
     with pytest.raises(EgressBlocked) as caught:
         await make_client(audit, []).request("GET", f"https://evil.example.invalid/{loaded}")
     assert "canary" not in f"{caplog.text} {caught.value} {caught.value.context}"
     assert "evil.example.invalid" in caplog.text
     assert audit.events[0][2]["path"] == f"/{loaded}"
+
+
+async def test_sec_09_loaded_secret_never_reaches_the_audit_log(tmp_path):
+    """DATA section 4: the egress layer redacts too. Uses the real AuditLog, not the fake."""
+    loaded = "loaded-" + "value-canary"
+    db = Database(tmp_path / "audit.db")
+    db.migrate()
+    try:
+        audit = AuditLog(db, (loaded,))
+        events = audit.subscribe()
+        client = EgressClient(DEFAULT_ALLOWED_HOSTS, audit=audit)
+        with pytest.raises(EgressBlocked) as caught:
+            await client.request("GET", f"https://{loaded}.example.invalid/x/{loaded}")
+        event = await asyncio.wait_for(events.get(), timeout=1)
+    finally:
+        db.close()
+    assert event.payload["path"] == "/x/[REDACTED:secret]"
+    assert event.payload["host"] == "[REDACTED:secret].example.invalid"
+    assert loaded not in f"{event.payload} {caught.value} {caught.value.context}"
 
 
 async def test_sec_09_redirect_to_non_allowlisted_host_not_followed():
