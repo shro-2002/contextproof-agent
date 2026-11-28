@@ -277,7 +277,11 @@ def test_end_without_begin_pgp_crc_and_headers_redacted():
     assert redact(text, ()) == f"Some prose.\n{MARKER}"
 
 
-@pytest.mark.parametrize("separator", ["\\n", "\\r\\n", "\\\\n"], ids=["lf", "crlf", "twice"])
+@pytest.mark.parametrize(
+    "separator",
+    ["\\n", "\\r\\n", "\\\\n", "\\\\r\\\\n", "\\\\\\\\r\\\\\\\\n"],
+    ids=["lf", "crlf", "twice_lf", "twice_crlf", "four_times_crlf"],
+)
 def test_end_without_begin_crlf_json_and_diff_prefixes(separator):
     quoted = separator.join([*BODY, "xyz", RSA_END])
     redacted = redact(f'{{"key": "{quoted}"}}', ())

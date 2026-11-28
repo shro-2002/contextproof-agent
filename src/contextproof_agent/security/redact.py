@@ -28,8 +28,9 @@ END_KEY = re.compile(rf"-----END {KEY_LABEL}-----")
 PUTTY_BEGIN = re.compile(r"PuTTY-User-Key-File-\d+:")
 PUTTY_END = re.compile(r"Private-MAC:[ \t]*[0-9A-Fa-f]*")
 # Walk-back for an END marker whose BEGIN was cut off (LLD section 9). Lines also end at the
-# two-character escapes found inside JSON or YAML strings.
-LINE_BREAK = re.compile(r"\r\n?|\n|\\r\\n|\\n")
+# two-character escapes found inside JSON or YAML strings, also when escaped again. The backslash
+# count is bounded: an unbounded run takes quadratic time on untrusted input.
+LINE_BREAK = re.compile(r"\r\n?|\n|(?:\\{1,4}r)?\\{1,4}n")
 WALK_BACK_LIMIT = 400
 DIFF_MARKERS = ("+", "-", " ")
 LEADING_NOISE = " \t\f\v\"'"
