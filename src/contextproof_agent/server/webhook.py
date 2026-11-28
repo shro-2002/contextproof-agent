@@ -1,7 +1,7 @@
 """POST /webhooks/github (COMPONENT_DESIGN C3, API_CONTRACTS section 4). Owner WP-15.
 
 Order: size cap, HMAC over the raw body, strict parsing, event filter, self-trigger ignore,
-allowlist, delivery dedupe, enqueue. Nothing is written before the signature holds.
+allowlist, resolution through the job key, record. Nothing is written before the signature holds.
 """
 
 import hashlib
@@ -21,6 +21,7 @@ from starlette.requests import ClientDisconnect
 
 from contextproof_agent.domain.models import RepoRef, Trigger
 from contextproof_agent.runtime.wiring import Runtime
+from contextproof_agent.store.jobs import RERUNNABLE, Job
 
 MAX_BODY_BYTES = 5 * 1024 * 1024
 MAX_STORED_PAYLOAD_BYTES = 1024 * 1024
@@ -33,15 +34,20 @@ REPO_NAME_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
 # RecursionError: deeply nested JSON must be a 400, not a 500.
 MALFORMED_ERRORS = (ValueError, KeyError, TypeError, AttributeError, RecursionError)
 SELECT_DELIVERY_JOB = "SELECT job_id FROM deliveries WHERE delivery_id = ? AND job_id IS NOT NULL"
-# A row that produced a job is never rewritten; an ignored or rejected one may still produce one.
+# One row per delivery id. A repeat is counted and follows the attempt it resolved to; what the row
+# says about the request is set by the first receipt, or by the first one that produced a job.
+GAINS_FIRST_JOB = "deliveries.job_id IS NULL AND excluded.job_id IS NOT NULL"
 UPSERT_DELIVERY = (
     "INSERT INTO deliveries"
     " (delivery_id, event, repo, received_at, payload_json, outcome, job_id)"
     " VALUES (?, ?, ?, ?, ?, ?, ?)"
-    " ON CONFLICT(delivery_id) DO UPDATE SET event = excluded.event, repo = excluded.repo,"
-    " received_at = excluded.received_at, payload_json = excluded.payload_json,"
-    " outcome = excluded.outcome, job_id = excluded.job_id"
-    " WHERE deliveries.job_id IS NULL AND excluded.job_id IS NOT NULL"
+    " ON CONFLICT(delivery_id) DO UPDATE SET"
+    " received_count = deliveries.received_count + 1,"
+    " last_received_at = excluded.received_at,"
+    " job_id = COALESCE(excluded.job_id, deliveries.job_id), "
+) + ", ".join(
+    f"{column} = CASE WHEN {GAINS_FIRST_JOB} THEN excluded.{column} ELSE deliveries.{column} END"
+    for column in ("event", "repo", "payload_json", "outcome")
 )
 
 logger = logging.getLogger(__name__)
@@ -56,6 +62,15 @@ class Delivery:
     event: str
     repo: str
     payload_json: str
+
+
+@dataclass(frozen=True)
+class Resolution:
+    """What a delivery led to. `exhausted` is the job whose attempt limit absorbed it."""
+
+    outcome: str
+    job_id: str | None = None
+    exhausted: Job | None = None
 
 
 class RejectionLog:
@@ -156,10 +171,19 @@ def _parse_delivery(request: Request, body: bytes) -> tuple[Delivery, Trigger | 
     return delivery, trigger
 
 
-async def _record(
-    runtime: Runtime, delivery: Delivery, outcome: str, job_id: str | None = None
-) -> None:
-    """The delivery row and its `delivery.received` audit event commit together."""
+def _attempt_limit_event(job: Job) -> dict:
+    """`run.*` payload (AGENT_STATE_MACHINE section 8)."""
+    return {
+        "run_id": job.job_id,
+        "stage": job.state,
+        "attempt": job.attempt,
+        "attempt_no": job.attempt_no,
+    }
+
+
+async def _record(runtime: Runtime, delivery: Delivery, resolution: Resolution) -> None:
+    """The delivery row and its audit events commit together."""
+    outcome, job = resolution.outcome, resolution.exhausted
     event = {
         "delivery_id": delivery.delivery_id,
         "event": delivery.event,
@@ -169,25 +193,39 @@ async def _record(
 
     def op(conn: sqlite3.Connection) -> None:
         row = (delivery.delivery_id, delivery.event, delivery.repo, runtime.db.now(),
-               delivery.payload_json, outcome, job_id)  # fmt: skip
+               delivery.payload_json, outcome, resolution.job_id)  # fmt: skip
         conn.execute(UPSERT_DELIVERY, row)
         runtime.audit.append_in(conn, "system", "delivery.received", event)
+        if job:
+            payload = _attempt_limit_event(job)
+            runtime.audit.append_in(conn, "system", "run.attempt_limit", payload, job.job_id)
 
     await runtime.db.write(op)
 
 
-async def _enqueue(runtime: Runtime, delivery: Delivery, trigger: Trigger) -> Response:
-    """A known delivery id returns its job. Otherwise the job is stored before the delivery, so a
-    crash between the two is repaired by a redelivery (the job key absorbs it)."""
+async def _resolve(runtime: Runtime, delivery: Delivery, trigger: Trigger) -> Resolution:
+    """Job-key rules of AGENT_STATE_MACHINE section 1.3. A known delivery id keeps the job key it
+    first produced, whatever payload it now carries."""
     row = await runtime.db.read(
         lambda conn: conn.execute(SELECT_DELIVERY_JOB, (delivery.delivery_id,)).fetchone()
     )
     if row:
-        job_id, created = row["job_id"], False
-    else:
-        job_id, created = await runtime.jobs.create_or_get(trigger)
-    await _record(runtime, delivery, "enqueued" if created else "duplicate", job_id)
-    data = {"job_id": job_id, "duplicate": not created}
+        known = await runtime.jobs.get(row["job_id"])
+        trigger = known.trigger.model_copy(update={"delivery_id": delivery.delivery_id})
+    job_id, created = await runtime.jobs.create_or_get(trigger)
+    if created:
+        return Resolution("enqueued", job_id)
+    job = await runtime.jobs.get(job_id)
+    is_exhausted = job.state in RERUNNABLE and job.attempt_no >= runtime.jobs.max_attempts
+    return Resolution("duplicate", job_id, job if is_exhausted else None)
+
+
+async def _enqueue(runtime: Runtime, delivery: Delivery, trigger: Trigger) -> Response:
+    """The job is stored before the delivery row, so a crash between the two is repaired by a
+    redelivery (the job key absorbs it)."""
+    resolution = await _resolve(runtime, delivery, trigger)
+    await _record(runtime, delivery, resolution)
+    data = {"job_id": resolution.job_id, "duplicate": resolution.outcome == "duplicate"}
     return JSONResponse({"data": data, "error": None}, status_code=202)
 
 
@@ -229,10 +267,11 @@ async def receive(request: Request) -> Response:
     except MALFORMED_ERRORS:
         return _reject(request, 400, "MALFORMED_PAYLOAD", "payload is not a valid webhook event")
     if trigger is None:
-        await _record(runtime, delivery, "ignored")
+        await _record(runtime, delivery, Resolution("ignored"))
         return Response(status_code=204)
     if trigger.repo.full_name not in runtime.settings.repo_allowlist:
-        await _record(runtime, replace(delivery, payload_json="{}"), "rejected")
+        refused = replace(delivery, payload_json="{}")
+        await _record(runtime, refused, Resolution("rejected"))
         return _error(403, "REPO_NOT_ALLOWED", "repository is not allowlisted")
     # ponytail: one lock for all deliveries, so a reused delivery id cannot slip between the
     # lookup and the record. Key it by delivery id if ingress throughput ever matters.

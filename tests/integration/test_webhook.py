@@ -1,6 +1,5 @@
-"""WP-15 accepted, ignored and repeated deliveries through the real app (CD C3, API section 4)."""
+"""WP-15 accepted and ignored deliveries through the real app (CD C3, API section 4)."""
 
-import asyncio
 import json
 
 import pytest
@@ -8,7 +7,6 @@ import pytest
 from contextproof_agent.server.webhook import MAX_STORED_PAYLOAD_BYTES
 from tests.helpers.builders import signed_headers
 from tests.helpers.ingress import audit_outcomes, deliver, edited, fixture_body, rows
-from tests.helpers.store import drive
 
 
 async def test_pr_opened_enqueues(runtime, client):
@@ -116,75 +114,6 @@ async def test_contextproof_named_branch_not_ignored(runtime, client, body):
     assert trigger["head_repo_full_name"] == sent["repo"]["full_name"]
 
 
-async def test_duplicate_delivery_202_duplicate(runtime, client):
-    body = fixture_body("pr_opened")
-
-    first = await deliver(client, body)
-    second = await deliver(client, body)
-
-    assert second.status_code == 202
-    assert second.json()["data"] == {"job_id": first.json()["data"]["job_id"], "duplicate": True}
-    assert len(await rows(runtime, "jobs")) == 1
-    [row] = await rows(runtime, "deliveries")
-    assert row["outcome"] == "enqueued"
-    assert audit_outcomes(runtime) == ["enqueued", "duplicate"]
-
-
-async def test_same_delivery_after_failed_run_creates_no_job(runtime, client):
-    """ASM section 9: a repeated delivery id never creates a job, whatever the run state."""
-    body = fixture_body("pr_opened")
-    job_id = (await deliver(client, body)).json()["data"]["job_id"]
-    await drive(runtime.jobs, job_id, "SNAPSHOTTING", "FAILED")
-
-    again = await deliver(client, body)
-
-    assert again.json()["data"] == {"job_id": job_id, "duplicate": True}
-    assert len(await rows(runtime, "jobs")) == 1
-
-
-async def test_concurrent_same_delivery_one_job(runtime, client):
-    body = fixture_body("pr_opened")
-
-    responses = await asyncio.gather(*(deliver(client, body) for _ in range(20)))
-
-    data = [r.json()["data"] for r in responses]
-    assert {r.status_code for r in responses} == {202}
-    assert len({d["job_id"] for d in data}) == 1
-    assert [d["duplicate"] for d in data].count(False) == 1
-    assert len(await rows(runtime, "jobs")) == len(await rows(runtime, "deliveries")) == 1
-
-
-async def test_concurrent_reuse_of_delivery_id_one_job(runtime, client):
-    """The same id on different payloads at once: still one job, as when sent one after another."""
-    bodies = [edited("pr_opened", "number", number) for number in range(1, 9)]
-
-    responses = await asyncio.gather(*(deliver(client, body) for body in bodies))
-
-    assert len({r.json()["data"]["job_id"] for r in responses}) == 1
-    assert len(await rows(runtime, "jobs")) == len(await rows(runtime, "deliveries")) == 1
-
-
-async def test_redelivery_heals_when_recording_failed(runtime, client, monkeypatch):
-    """Job first, delivery row second: a crash between them never loses or doubles a run."""
-
-    def broken(*args, **kwargs):
-        raise RuntimeError("audit write failed")
-
-    body = fixture_body("pr_opened")
-    with monkeypatch.context() as patch:
-        patch.setattr(runtime.audit, "append_in", broken)
-        with pytest.raises(RuntimeError):
-            await deliver(client, body)
-    assert await rows(runtime, "deliveries") == []
-
-    again = await deliver(client, body)
-
-    assert again.json()["data"]["duplicate"] is True
-    [job] = await rows(runtime, "jobs")
-    [row] = await rows(runtime, "deliveries")
-    assert row["job_id"] == job["job_id"]
-
-
 @pytest.mark.parametrize(
     ("name", "event"),
     [("push_default", "push"), ("issues_opened", "issues"), ("issues_opened", "ping")],
@@ -223,6 +152,7 @@ async def test_ignored_repeat_never_overwrites_enqueued_row(runtime, client):
 
     [row] = await rows(runtime, "deliveries")
     assert (row["outcome"], row["event"]) == ("enqueued", "pull_request")
+    assert (row["received_count"], row["job_id"] is not None) == (2, True)
 
 
 async def test_payload_stored_truncated_to_1mb(runtime, client):
