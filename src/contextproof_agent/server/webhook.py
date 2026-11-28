@@ -6,6 +6,7 @@ The HMAC is verified over the raw body before anything is parsed or stored.
 import hashlib
 import hmac
 import json
+import re
 from uuid import uuid4
 
 from fastapi import APIRouter, Request, Response
@@ -15,7 +16,7 @@ from contextproof_agent.domain.models import Trigger
 
 MAX_BODY_BYTES = 5 * 1024 * 1024
 ACCEPTED_ACTIONS = frozenset({"opened", "synchronize", "reopened", "ready_for_review"})
-AGENT_BRANCH_PREFIX = "contextproof/"
+AGENT_BRANCH_PATTERN = re.compile(r"contextproof/repair/pr-[0-9]{1,8}-[0-9a-f]{7}")
 
 router = APIRouter()
 
@@ -27,12 +28,18 @@ def verify_signature(secret: str, body: bytes, header: str | None) -> bool:
     return hmac.compare_digest(expected.encode(), header.encode())
 
 
+def _is_own_repair_pr(head: dict, repo_full_name: str) -> bool:
+    """Only our repair branches in the same repository; a branch name alone is author-controlled."""
+    same_repo = head["repo"]["full_name"] == repo_full_name
+    return same_repo and AGENT_BRANCH_PATTERN.fullmatch(head["ref"]) is not None
+
+
 def trigger_from_event(event: str, payload: dict) -> Trigger | None:
     """None for ignored events. The route supplies the real delivery id."""
     if event != "pull_request" or payload["action"] not in ACCEPTED_ACTIONS:
         return None
     pull, repository = payload["pull_request"], payload["repository"]
-    if pull["head"]["ref"].startswith(AGENT_BRANCH_PREFIX):
+    if _is_own_repair_pr(pull["head"], repository["full_name"]):
         return None
     owner, _, name = repository["full_name"].partition("/")
     return Trigger.model_validate(
