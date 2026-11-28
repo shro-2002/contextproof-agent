@@ -210,6 +210,8 @@ class EvidenceBundle(BaseModel):                # EVIDENCE checkpoint
 
 class ClassifyStageOutput(BaseModel):           # CLASSIFYING checkpoint
     verdicts: tuple[Verdict, ...]; usage: tuple[ModelUsage, ...]; degraded_reason: str | None
+    unclassified: dict[str, str] = {}   # entry_id -> reason code (MODEL_UNAVAILABLE, MODEL_REFUSED, BUDGET_EXCEEDED,
+                                        # SCHEMA_INVALID) for evaluated entries with no verdict; never a synthetic Verdict (WP-18 ruling)
 
 class VerifyStageOutput(BaseModel):             # VERIFYING checkpoint
     results: tuple[VerificationResult, ...]; usage: tuple[ModelUsage, ...]; failed: bool

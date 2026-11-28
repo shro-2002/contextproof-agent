@@ -248,7 +248,7 @@ def write_replay_fixture(role: str, req_hash: str, payload: dict, result: Classi
 def build_classify_requests(snapshot: Snapshot, entries: Sequence[Entry], bundle: EvidenceBundle,
                             settings: Settings, run_id: str) -> list[tuple[ClassifyRequest, dict[str, str]]]
 def build_verify_request(snapshot: Snapshot, entries: Sequence[Entry], bundle: EvidenceBundle,
-                         run_id: str) -> tuple[VerifyRequest, dict[str, str]]
+                         run_id: str, *, secrets: Sequence[str]) -> tuple[VerifyRequest, dict[str, str]]   # secrets: required, no default (WP-18 ruling)
 def render_envelope(req: ClassifyRequest | VerifyRequest) -> str
 def needs_model(bundle: EvidenceBundle) -> bool
 async def run(ctx: RunContext) -> ClassifyStageOutput
@@ -261,10 +261,10 @@ async def run(ctx: RunContext) -> ClassifyStageOutput
 4. Given a scripted 600-character rationale and confidence 1.7, then the stored verdict has 400 characters and confidence 1.0, and no error.
 5. Given an entry text containing a literal `</repository_data_`, then the envelope has exactly one real closing tag with the nonce.
 6. Given scripted `stale_tokens` containing a value that is not one of the entry's claim tokens, then it is dropped and audited.
-7. Given `ReplayMiss`, then all evaluated entries are `INSUFFICIENT_EVIDENCE` `MODEL_UNAVAILABLE` and the stage does not raise.
+7. Given `ReplayMiss`, then the stage does not raise, returns no verdict for the affected entries, lists each of them in `unclassified` with `MODEL_UNAVAILABLE` and sets `degraded_reason`; a single entry that still truncates after halving is listed with `SCHEMA_INVALID`; a model `INSUFFICIENT_EVIDENCE` answer is a real verdict and never appears in `unclassified`. Fusion (WP-06) then gives `INSUFFICIENT_EVIDENCE` with that reason, or the deterministic repair of ASM §4.2.
 8. Given the kill switch engaged during a pending model call, then the call is cancelled and the stage raises `ActionCancelled`.
 9. Given no evaluated entry with changed evidence or touched token, then `needs_model` is false.
-10. Given a PR that rewords an unprotected entry, then neither the merge-base entry nor the new head entry appears in any classify payload, and the request hashes of the other entries' batches equal those of a run without the rewording.
+10. Given a PR that rewords an unprotected entry, then neither the merge-base entry nor the new head entry, nor any evidence row of either, appears in the `entries` or `evidence` fields of any classify payload (WP-18 ruling: no hash-equality requirement against a run without the rewording, because `diff_excerpt` legitimately includes the instruction-file patch (LLD §4) and refs follow evaluated order; replay stability is defined over identical repository states only, AC1). Every string in that payload, `diff_excerpt` included, is redacted with the loaded secrets (`build_classify_requests` from `settings.secret_values()`, `build_verify_request` from its required `secrets` argument; `test_verify_request_redacts_loaded_secrets`).
 
 **Tests:**
 - Positive: `test_request_hash_stable_across_runs` (AC1, REG ARCH-01); `test_batches_of_at_most_12` (AC2); `test_no_model_call_when_no_changed_evidence` (AC9, REG MOD-04).

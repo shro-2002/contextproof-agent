@@ -260,8 +260,8 @@ The verifier labels each flagged entry without seeing the classifier's label (MO
 | SUPERSEDED_DECISION | agrees | | SUPERSEDED_DECISION | `classifier+verifier` / `AGREED` | never | yes |
 | POLICY_CONFLICT | agrees | | POLICY_CONFLICT | `classifier+verifier` / `AGREED` | never | yes (sets `policy-guard=failure`) |
 | (classifier or verifier unavailable) | | `deterministic_repair(entry)` is not `None` (§6.1: unprotected, non-normative, not edited, `deterministic_stale_tokens` non-empty and all replaceable, R2..R10 pass) | STALE_FACT | `deterministic` / `DETERMINISTIC_REPAIR` | yes | |
-| (classifier unavailable) | | otherwise | INSUFFICIENT_EVIDENCE | `downgraded` / degraded reason | | |
-| (no verdict returned) | | | INSUFFICIENT_EVIDENCE | `downgraded` / `SCHEMA_INVALID` | | |
+| (classifier unavailable: entry in `ClassifyStageOutput.unclassified`) | | otherwise | INSUFFICIENT_EVIDENCE | `downgraded` / the entry's `unclassified` reason | | |
+| (no verdict returned and not in `unclassified`) | | | INSUFFICIENT_EVIDENCE | `downgraded` / `SCHEMA_INVALID` | | |
 | (not evaluated, beyond cap) | | | not reported as a label; counted as `ENTRY_CAP` | | | |
 
 The verifier is asked about every `STALE_FACT`, `SUPERSEDED_DECISION` and `POLICY_CONFLICT` verdict, in batches of at most 12. Degraded rows follow AGENT_STATE_MACHINE §4.2 and §4.3.
