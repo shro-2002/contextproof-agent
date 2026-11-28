@@ -203,5 +203,5 @@ Parametrised over every registered provider (Anthropic via a stubbed SDK client)
 - Refs mapped back to `entry_id`; verdicts for unknown refs dropped and audited; entries without a verdict get `INSUFFICIENT_EVIDENCE` / `SCHEMA_INVALID`.
 - `confidence` clamped to [0.0, 1.0]; `rationale` truncated to 400 chars (audit only, never posted).
 - Cited evidence ids not present in the run -> verdict downgraded (`CITED_EVIDENCE_MISSING`).
-- `stale_tokens` filtered to values of the entry's own claim tokens (LLD §5.1); other values dropped and audited. Stale tokens are an input to the repair builder, never text that is written.
+- `stale_tokens` bounded in the classify stage: de-duplicated, at most 12 values, each at most 200 characters (longer values truncated, extra values dropped and audited `model.stale_tokens_bounded`). Filtering to the entry's own claim tokens (LLD §5.1) happens in the repair builder (LLD §6.1 step 1, WP-06), which already depends on WP-04 `extract_claims` (ruling 2026-11-28). The classify stage never drops all stale tokens: an empty set would let a partially stale entry be repaired as if complete. Stale tokens are an input to the repair builder, never text that is written.
 - Verifier agreement is computed in code: `agrees = (verifier label == classifier label)` (LLD §7).

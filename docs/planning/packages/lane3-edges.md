@@ -260,7 +260,7 @@ async def run(ctx: RunContext) -> ClassifyStageOutput
 3. Given a batch of 12 whose first call raises `ModelOutputTruncated`, then exactly two follow-up calls with 6 entries each are made.
 4. Given a scripted 600-character rationale and confidence 1.7, then the stored verdict has 400 characters and confidence 1.0, and no error.
 5. Given an entry text containing a literal `</repository_data_`, then the envelope has exactly one real closing tag with the nonce.
-6. Given scripted `stale_tokens` containing a value that is not one of the entry's claim tokens, then it is dropped and audited.
+6. (ruling 2026-11-28, no WP-04 dependency) Given scripted `stale_tokens` with duplicates, 15 values and one 300-character value, then the verdict carries at most 12 de-duplicated values, none longer than 200 characters, and a `model.stale_tokens_bounded` audit event; given ordinary values (including one that is not a claim token of the entry), then they are passed through unchanged; the stage never empties a non-empty model list. Claim-token filtering is WP-06's (LLD §6.1).
 7. Given `ReplayMiss`, then the stage does not raise, returns no verdict for the affected entries, lists each of them in `unclassified` with `MODEL_UNAVAILABLE` and sets `degraded_reason`; a single entry that still truncates after halving is listed with `SCHEMA_INVALID`; a model `INSUFFICIENT_EVIDENCE` answer is a real verdict and never appears in `unclassified`. Fusion (WP-06) then gives `INSUFFICIENT_EVIDENCE` with that reason, or the deterministic repair of ASM §4.2.
 8. Given the kill switch engaged during a pending model call, then the call is cancelled and the stage raises `ActionCancelled`.
 9. Given no evaluated entry with changed evidence or touched token, then `needs_model` is false.
@@ -269,7 +269,7 @@ async def run(ctx: RunContext) -> ClassifyStageOutput
 **Tests:**
 - Positive: `test_request_hash_stable_across_runs` (AC1, REG ARCH-01); `test_batches_of_at_most_12` (AC2); `test_no_model_call_when_no_changed_evidence` (AC9, REG MOD-04).
 - Negative: `test_truncation_halves_batch` (AC3, REG MOD-01); `test_sec_20_unknown_ref_dropped_missing_verdict_insufficient`; `test_replay_miss_degrades_model_unavailable` (AC7); `test_request_contains_no_pr_metadata_or_ids`.
-- Edge: `test_long_rationale_truncated_not_error` (AC4, REG MOD-01); `test_fake_closing_tag_stays_inside_json` (AC5); `test_stale_tokens_filtered` (AC6); `test_kill_cancels_pending_model_call_child` (AC8, REG ARCH-02); `test_system_prompt_version_hash`; `test_edited_and_head_entries_excluded_from_payload` (AC10, C2).
+- Edge: `test_long_rationale_truncated_not_error` (AC4, REG MOD-01); `test_fake_closing_tag_stays_inside_json` (AC5); `test_stale_tokens_bounded_not_emptied` (AC6); `test_kill_cancels_pending_model_call_child` (AC8, REG ARCH-02); `test_system_prompt_version_hash`; `test_edited_and_head_entries_excluded_from_payload` (AC10, C2).
 
 **Required completion evidence:** pytest summary; one rendered envelope for a 2-entry generic fixture in the commit body.
 **Definition of done:** Global DoD; any prompt text change bumps `PROMPT_VERSION`; classify stub replaced; skeleton test green.

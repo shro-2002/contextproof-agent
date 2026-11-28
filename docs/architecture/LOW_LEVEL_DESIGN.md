@@ -206,7 +206,7 @@ def build_substitution_repair(entry: Entry, stale_tokens: set[str],
 ```
 
 0. If `entry.protected`, `entry.normative` or `entry.edited_in_pr`, return `None` (R2; the fusion row decides the reason).
-1. Stale set `S` = model `stale_tokens` (already filtered to this entry's claim tokens; a `command` token is replaced by the `script` tokens derived from it in §5.1, and kept as itself if it derives none) **plus `deterministic_stale_tokens(entry, evidence)` (§5.5)**. A token that code proves stale is therefore in `S` even when the model did not list it.
+1. Stale set `S` = model `stale_tokens` (filtered **here** to the values of this entry's claim tokens from `extract_claims`; dropped values are audited `repair.stale_token_dropped` with the entry id; the classify stage only bounds them, MPI §7; a `command` token is replaced by the `script` tokens derived from it in §5.1, and kept as itself if it derives none) **plus `deterministic_stale_tokens(entry, evidence)` (§5.5)**. A token that code proves stale is therefore in `S` even when the model did not list it.
 2. If `S` is empty, or any token in `S` has no replacement (§5.4), return `None` (the entry becomes a finding with `NO_DETERMINISTIC_REPAIR` and a human-review recommendation). A partially stale entry (one token renamed, another deleted) is never reported as repaired.
 3. Replace every recorded span of each token in `S` with its replacement, right to left. Nothing outside those spans changes.
 4. Return `Repair(original=entry.text, repaired=..., substitutions=[Substitution(old, new, evidence_id), ...])`.
