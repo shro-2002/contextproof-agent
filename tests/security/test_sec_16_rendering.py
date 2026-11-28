@@ -128,6 +128,27 @@ def test_sec_16_status_descriptions_do_not_publish_free_text():
         assert not [t for t in NEVER_OUTSIDE if t in outside_code_spans(description)]
 
 
+def test_sec_16_hostile_evidence_ids_stay_inside_code_spans():
+    view = hostile_view()
+    flagged = view.verdicts[0]
+    swap = flagged.repair.substitutions[0].model_copy(update={"evidence_id": LINK_HOSTILE})
+    repair = flagged.repair.model_copy(update={"substitutions": (swap,)})
+    row = view.evidence[0].model_copy(update={"evidence_id": LINK_HOSTILE})
+    hostile = view.model_copy(
+        update={
+            "evidence": (row,),
+            "verdicts": (flagged.model_copy(update={"repair": repair}),),
+        }
+    )
+
+    published = (compose_comment(hostile), compose_repair_pr(hostile)[1])
+
+    for markdown in published:
+        visible = outside_code_spans(markdown)
+        assert not [token for token in NEVER_OUTSIDE if token in visible]
+        assert f"({code_span(LINK_HOSTILE, max_chars=120)})" in markdown
+
+
 def test_sec_16_secrets_redacted_before_truncation_and_comment_stripping():
     token = "ghp_" + "A1b2" * 9
     straddling = f"{'x' * 110} {LOADED_SECRET} end"

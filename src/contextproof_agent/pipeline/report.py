@@ -62,6 +62,7 @@ COMPLETED = frozenset({"executed", "executed_before_cancel", "skipped_duplicate"
 CODE = re.compile(r"[A-Z][A-Z0-9_]*")
 RULE_ID = re.compile(r"[A-Z]{2,8}-[0-9]{1,4}")
 MODEL_ID = re.compile(r"(replay of )?[A-Za-z0-9][A-Za-z0-9._:-]*")
+EVIDENCE_ID = re.compile(r"E[0-9]+")
 PR_NUMBER = re.compile(r"/pull/([0-9]+)$")
 HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 
@@ -142,7 +143,8 @@ def _cited(view: ReportInput, verdict: FinalVerdict) -> str:
     cited = {*verdict.cited_evidence}
     cited.update(item.evidence_id for item in (repair.substitutions if repair else ()))
     rows = [
-        f"{_span(view, row.subject)}: {_span(view, row.detail)} ({row.evidence_id})"
+        f"{_span(view, row.subject)}: {_span(view, row.detail)} "
+        f"({_plain(view, row.evidence_id, EVIDENCE_ID)})"
         for row in view.evidence
         if row.evidence_id in cited and row.entry_id == verdict.entry_id
     ]
@@ -479,7 +481,8 @@ def compose_comment(ctx_view: ReportInput) -> str:
 
 
 def _swap_text(view: ReportInput, swap: Substitution) -> str:
-    return f"{_span(view, swap.old)} to {_span(view, swap.new)} ({swap.evidence_id})"
+    evidence_id = _plain(view, swap.evidence_id, EVIDENCE_ID)
+    return f"{_span(view, swap.old)} to {_span(view, swap.new)} ({evidence_id})"
 
 
 def _repair_row(view: ReportInput, verdict: FinalVerdict) -> str:
