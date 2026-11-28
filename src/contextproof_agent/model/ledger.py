@@ -6,6 +6,7 @@ then settled on the same row. Admission is fail-closed: no price, no dispatch.
 
 import asyncio
 import logging
+import math
 import sqlite3
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -128,10 +129,24 @@ class BudgetGuard:
     ) -> None:
         """Replace a reservation with the actual cost; without usage the estimate stands."""
         cost, unpriced = self._actual_cost(call, usage, estimate)
-        row = (*_columns(call, usage), cost, outcome, self.db.now(), call.call_id)
+        overflowed = not math.isfinite(cost)
+        row = (
+            *_columns(call, usage),
+            max(estimate, usage.cost_usd) if overflowed else cost,
+            outcome,
+            self.db.now(),
+            call.call_id,
+        )
         await self.db.write(lambda conn: conn.execute(SETTLE_CALL, row))
         if unpriced:
             await self._audit_unknown(unpriced, call.run_id)
+        if overflowed:
+            await self.report_invalid(call.run_id, usage.model, ["cost_usd"])
+
+    async def report_invalid(self, run_id: str, model: str, fields: list[str]) -> None:
+        """Field names only: the bad values themselves must not reach the audit log."""
+        payload = {"model": model, "fields": fields}
+        await self.audit.append("model", "model.usage_invalid", payload, run_id)
 
     async def release(self, call: Call) -> None:
         """The call was refused or cancelled before dispatch: settle its reservation to 0."""
