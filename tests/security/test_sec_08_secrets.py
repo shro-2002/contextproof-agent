@@ -258,3 +258,86 @@ def test_incomplete_private_key_blocks_fail_closed_in_bounded_time(flood):
     started = time.perf_counter()
     assert scan_outbound(text, ()) == ["private_key"]
     assert time.perf_counter() - started < 2
+
+
+PGP_END = armour("END", "PGP PRIVATE KEY BLOCK")
+RSA_END = armour("END", "RSA PRIVATE KEY")
+
+
+@pytest.mark.parametrize("tail", ["Q", "AB==", "xyz", "Ab3+/Ab3+/Ab3+=", "+x", "="[:0] + "Zg=="])
+def test_end_without_begin_short_last_line_redacted(tail):
+    text = "\n".join(["Some prose.", *BODY, tail, RSA_END, "after the key"])
+    assert redact(text, ()) == f"Some prose.\n{MARKER}\nafter the key"
+    assert scan_outbound(text, ()) == ["private_key"]
+
+
+def test_end_without_begin_pgp_crc_and_headers_redacted():
+    block = ["Version: GnuPG v2", "Comment: backup key", "", *BODY, "AB==", "=Ab3d", PGP_END]
+    text = "\n".join(["Some prose.", *block])
+    assert redact(text, ()) == f"Some prose.\n{MARKER}"
+
+
+@pytest.mark.parametrize("separator", ["\\n", "\\r\\n", "\\\\n"], ids=["lf", "crlf", "twice"])
+def test_end_without_begin_crlf_json_and_diff_prefixes(separator):
+    quoted = separator.join([*BODY, "xyz", RSA_END])
+    redacted = redact(f'{{"key": "{quoted}"}}', ())
+    assert_no_key_material(redacted)
+    assert redacted == f'{{"key": "{MARKER}"}}'
+
+    crlf = "\r\n".join(["Some prose.", *BODY, "xyz", RSA_END, "after"])
+    assert redact(crlf, ()) == f"Some prose.\r\n{MARKER}\r\nafter"
+    bare_cr = "\r".join(["Some prose.", *BODY, "xyz", RSA_END])
+    assert redact(bare_cr, ()) == f"Some prose.\r{MARKER}"
+
+    for prefix in ("+", " ", "-"):
+        diff = prefixed(prefix, [*BODY, "xyz", RSA_END])
+        assert redact(f"@@ -1,5 +1,5 @@\n{diff}", ()) == f"@@ -1,5 +1,5 @@\n{MARKER}"
+
+
+def test_end_without_begin_crlf_json_and_diff_prefixes_quoted_lines():
+    lines = [f'  "{line}",' for line in (*BODY, "xyz")] + [f"'{RSA_END}'"]
+    assert redact("\n".join(["keys = [", *lines]), ()) == f"keys = [\n{MARKER}'"
+
+
+def test_end_without_begin_stops_at_prose_keeps_blank_layout():
+    text = "\n".join(["See the key below:", "", "", *BODY, "", "xyz", RSA_END])
+    assert redact(text, ()) == f"See the key below:\n\n\n{MARKER}"
+    assert redact(f"two words\n\n{RSA_END}", ()) == f"two words\n\n{MARKER}"
+
+
+@pytest.mark.parametrize(("lines", "kept"), [(450, 50), (401, 1), (400, 0), (399, 0)])
+def test_end_without_begin_walk_cap_400(lines, kept):
+    body = [f"Line{number:04}" for number in range(lines)]
+    redacted = redact("\n".join([*body, RSA_END]), ())
+    assert redacted == "".join(f"{line}\n" for line in body[:kept]) + MARKER
+
+
+def one_line_per(lines: list[str]) -> str:
+    return "\n".join(lines)
+
+
+QUADRATIC_FLOODS = {
+    # every END marker against every block
+    "blocks_then_end_markers": lambda: one_line_per(
+        key_lines("PRIVATE KEY") * 6_000 + [RSA_END] * 40_000
+    ),
+    # many markers on one line, each walking the same lines above
+    "end_markers_on_one_line": lambda: one_line_per([*["Qm9k"] * 400, RSA_END * 30_000]),
+    # markers on lines that themselves continue the walk
+    "end_markers_in_headers": lambda: one_line_per([f"Note: {RSA_END}"] * 20_000),
+    # nested markers all closed by one far marker
+    "nested_begin_markers": lambda: one_line_per(
+        [armour("BEGIN", "RSA PRIVATE KEY")] * 40_000 + [RSA_END]
+    ),
+    "nested_putty_headers": lambda: one_line_per(
+        ["PuTTY-User-Key-File-" + "3: x"] * 40_000 + ["Private-MAC: 0f"]
+    ),
+}
+
+
+@pytest.mark.parametrize("name", QUADRATIC_FLOODS)
+def test_incomplete_private_key_blocks_fail_closed_scales_linearly(name):
+    text = QUADRATIC_FLOODS[name]()
+    started = time.perf_counter()
+    assert scan_outbound(text, ()) == ["private_key"]
+    assert time.perf_counter() - started < 3

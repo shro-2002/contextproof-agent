@@ -27,14 +27,16 @@ BEGIN_KEY = re.compile(rf"-----BEGIN ({KEY_LABEL})-----")
 END_KEY = re.compile(rf"-----END {KEY_LABEL}-----")
 PUTTY_BEGIN = re.compile(r"PuTTY-User-Key-File-\d+:")
 PUTTY_END = re.compile(r"Private-MAC:[ \t]*[0-9A-Fa-f]*")
-# Real line ends, and the escaped forms found inside JSON or YAML strings. The backslash count
-# is bounded: an unbounded run takes quadratic time on untrusted input.
-LINE_BREAK = re.compile(r"\r\n?|\n|(?:\\{1,4}r)?\\{1,4}n")
-# A line above an END marker whose BEGIN was cut off: optional diff prefix, then base64 of at
-# least 16 characters, or a PEM encryption header.
-KEY_MATERIAL_LINE = re.compile(
-    r"[+\- ]?[ \t]*(?:[A-Za-z0-9+/=]{16,}|(?:Proc-Type|DEK-Info): [A-Za-z0-9,\-]+)[ \t]*"
-)
+# Walk-back for an END marker whose BEGIN was cut off (LLD section 9). Lines also end at the
+# two-character escapes found inside JSON or YAML strings.
+LINE_BREAK = re.compile(r"\r\n?|\n|\\r\\n|\\n")
+WALK_BACK_LIMIT = 400
+DIFF_MARKERS = ("+", "-", " ")
+LEADING_NOISE = " \t\f\v\"'"
+TRAILING_NOISE = "\"',\\"
+BASE64_LINE = re.compile(r"[A-Za-z0-9+/]+={0,2}")
+# Base64, PGP CRC line, armour or PEM header, or blank.
+CONTINUES_WALK = re.compile(BASE64_LINE.pattern + r"|=[A-Za-z0-9+/]{4}|[A-Za-z][A-Za-z0-9-]*: .*|")
 
 
 class SecretMatch(NamedTuple):
@@ -73,31 +75,73 @@ def _putty_blocks(text: str) -> Iterator[SecretMatch]:
         yield SecretMatch(begin.start(), covered, PRIVATE_KEY_KIND)
 
 
-def _key_material_start(text: str, line_starts: list[int], marker_position: int) -> int:
-    """Where the run of key-material lines directly above the END marker's line begins."""
-    index = bisect_right(line_starts, marker_position) - 1
-    while index > 0:
-        previous = line_starts[index - 1]
-        line_break = LINE_BREAK.search(text, previous)
-        if not KEY_MATERIAL_LINE.fullmatch(text, previous, line_break.start()):
-            break
-        index -= 1
-    return line_starts[index]
+def _normalise(line: str) -> str:
+    """Strip what a diff or a JSON or YAML string adds around a line."""
+    line = line.rstrip()
+    if line.startswith(DIFF_MARKERS):
+        line = line[1:]
+    return line.lstrip(LEADING_NOISE).rstrip(TRAILING_NOISE)
+
+
+def _quoted_key_offset(line: str) -> int | None:
+    """Offset of base64 that follows a string's opening quote, as on a JSON value's first line."""
+    quote = max(line.rfind('"'), line.rfind("'"))
+    tail = line[quote + 1 :].rstrip().rstrip(TRAILING_NOISE)
+    return quote + 1 if quote >= 0 and BASE64_LINE.fullmatch(tail) else None
+
+
+def _walk_back(text: str, lines: Sequence[tuple[int, int]], end_line: int, floor: int) -> int:
+    """Where redaction starts for the END marker on `end_line`.
+
+    `floor` is the previous such line: its own span covers everything above, so stopping there
+    and merging gives the same result and keeps the total work linear.
+    """
+    start = lines[end_line][0]
+    lowest = max(floor, end_line - WALK_BACK_LIMIT)
+    for line_start, line_end in reversed(lines[lowest:end_line]):
+        line = text[line_start:line_end]
+        content = _normalise(line)
+        if not CONTINUES_WALK.fullmatch(content):
+            quoted = _quoted_key_offset(line)
+            return start if quoted is None else line_start + quoted
+        if content:  # blank lines at the top of the run are given back
+            start = line_start
+    return start
+
+
+def _line_spans(text: str) -> list[tuple[int, int]]:
+    breaks = [found.span() for found in LINE_BREAK.finditer(text)]
+    starts = [0, *(end for _, end in breaks)]
+    ends = [*(start for start, _ in breaks), len(text)]
+    return list(zip(starts, ends, strict=True))
+
+
+def _orphan_end_markers(text: str, blocks: Sequence[SecretMatch]) -> list[re.Match[str]]:
+    """END markers outside every block that has a beginning."""
+    covered = _merge_overlaps(sorted(blocks))
+    starts = [block.start for block in covered]
+    orphans = []
+    for end in END_KEY.finditer(text):
+        index = bisect_right(starts, end.start()) - 1
+        if index < 0 or end.start() >= covered[index].end:
+            orphans.append(end)
+    return orphans
 
 
 def _headless_blocks(text: str, blocks: Sequence[SecretMatch]) -> Iterator[SecretMatch]:
     """Key tails whose BEGIN marker was cut off."""
-    orphans = [
-        end
-        for end in END_KEY.finditer(text)
-        if not any(block.start <= end.start() < block.end for block in blocks)
-    ]
+    orphans = _orphan_end_markers(text, blocks)
     if not orphans:
         return
-    line_starts = [0, *(found.end() for found in LINE_BREAK.finditer(text))]
-    for end in orphans:
-        start = _key_material_start(text, line_starts, end.start())
-        yield SecretMatch(start, end.end(), PRIVATE_KEY_KIND)
+    lines = _line_spans(text)
+    line_starts = [start for start, _ in lines]
+    # One walk per line: the last marker on it covers the others.
+    last_end_by_line = {bisect_right(line_starts, end.start()) - 1: end.end() for end in orphans}
+    floor = 0
+    for end_line, marker_end in last_end_by_line.items():
+        start = _walk_back(text, lines, end_line, floor)
+        yield SecretMatch(start, marker_end, PRIVATE_KEY_KIND)
+        floor = end_line
 
 
 def _private_key_matches(text: str) -> list[SecretMatch]:
