@@ -100,6 +100,6 @@ Prizes are paid to registered individuals after an identity check.
 
 ## 8. Open questions for the organisers (ask on Discord before submitting)
 
-1. Is a project whose *idea and label taxonomy* were also explored in a different, concurrent hackathon (Adaptive Intelligence Challenge, by Adaption) eligible, given that no code or data is shared? The brief says "your skills, ideas and experience come with you; the code is new", which suggests yes, but there is no explicit rule on concurrent entries.
+1. **Answered 2026-11-28: eligible as long as it is built during the 72-hour window** (organisers' reply, reported by the owner; see PROJECT_RELATIONSHIP.md). Original question: is a project whose *idea and label taxonomy* were also explored in a different, concurrent hackathon (Adaptive Intelligence Challenge, by Adaption) eligible, given that no code or data is shared? The brief says "your skills, ideas and experience come with you; the code is new", which suggests yes, but there is no explicit rule on concurrent entries.
 2. Does the Adaption partner challenge expect a model trained during the Agentware window? Our future specialised model would be trained for the other challenge.
 3. Is a replay (recorded-response) model provider acceptable as the judge's no-cost path, given "prerecorded demos or hardcoded outputs" will not score well? We plan to label it clearly and keep the demo video live.

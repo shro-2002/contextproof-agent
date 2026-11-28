@@ -5,7 +5,8 @@ Deadline: **2026-11-30 18:00 UTC (23:30 IST)**. Target submit time: **16:00 UTC*
 ## T-48h to T-24h (eligibility, do early)
 
 - [ ] Every team member registered individually (https://tally.so/r/zEjvlg).
-- [ ] Ask the three open questions in JUDGING_CRITERIA.md §8 on the Hackathon Raptors Discord; record answers in PROJECT_RELATIONSHIP.md.
+- [x] Eligibility of the related project: organisers confirmed 2026-11-28 (built in the 72-hour window is fine).
+- [ ] Optional: ask the remaining JUDGING_CRITERIA.md §8 questions (Adaption partner challenge, replay provider) and record answers in PROJECT_RELATIONSHIP.md.
 - [ ] Decide partner challenges (default: none).
 
 ## T-12h (functionality frozen except fixes)

@@ -37,11 +37,11 @@ The provider interface (`docs/architecture/MODEL_PROVIDER_INTERFACE.md`) allows 
 It is P2, disabled by default, and the Agentware submission must pass every P0 acceptance test without it.
 If it is ever enabled, AGENT.md must name the model, its training data licence, and the fact that it was trained for a different competition.
 
-## Eligibility questions that remain open
+## Eligibility questions
 
-1. Agentware: the brief forbids submitting "a project you built before" and rebranded agents. It does not address an idea explored concurrently in another competition. Ask on the Hackathon Raptors Discord before submission; record the answer in this file.
+1. **Agentware: answered 2026-11-28 (about 09:30 UTC).** The organisers told the owner that the project is fine as long as it is built during the 72-hour window. Source: the owner's report of the organisers' reply; the message itself is not archived in this repository (save a screenshot or link here if available). Consequence: keep every commit inside the window (first commit 2026-11-28 09:05 UTC, freeze 2026-11-30 18:00 UTC) and keep copying no code or data from the research workspace.
 2. Adaptive Intelligence Challenge: its rules (verified 2026-11-27) do not mention exclusivity, but the architect did not re-read its full terms in this session. Re-check before submission.
-3. Adaption is a partner of Agentware. Opting into the Adaption partner challenge with a model trained for the Adaption challenge could look like double counting. Recommendation: do not opt in unless the organisers confirm.
+3. Adaption is a partner of Agentware. Opting into the Adaption partner challenge with a model trained for the Adaption challenge could look like double counting. Still open: the organisers' answer covers build timing, not the partner challenge. Recommendation: do not opt in unless they confirm this specific point.
 4. Disclose this relationship in AGENT.md and in the submission form's free-text field.
 
 ## Timestamps relevant to "new code only"

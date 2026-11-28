@@ -44,7 +44,7 @@ Wall-clock check against the roadmap: R1 2 h + R2 15 h + R3 5 h + R4 10 h = 32 h
 | Task | When | Time |
 |---|---|---|
 | Fable review triage | R0 | 1-2 h |
-| Approve model spend for fixture recording (proposed cap $15) and provide key | before R3 | 5 min |
+| Approve model spend for fixture recording (proposed cap $15); key available (confirmed 2026-11-28), set `ANTHROPIC_API_KEY` in your own shell or `.env` | before R3 | 5 min |
 | Create sandbox repo, PAT, ruleset, webhook forwarder | R4 | 30 min |
 | Ask organisers the eligibility questions | today | 10 min |
 | Record and upload video | R6 | 1 h |
