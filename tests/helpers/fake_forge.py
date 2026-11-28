@@ -5,7 +5,7 @@ import hashlib
 from typing import Literal
 
 from contextproof_agent.domain.errors import ForgePermanentError
-from contextproof_agent.domain.models import RepoRef, Snapshot, Trigger
+from contextproof_agent.domain.models import ChangedFile, RepoRef, Snapshot, Trigger
 
 CONFLICT = 422
 
@@ -36,6 +36,8 @@ class FakeForge:
         self.prs: dict[str, str] = {}
         self.comments: dict[tuple[int, str], tuple[str, str]] = {}
         self.statuses: dict[tuple[str, str], tuple[str, str]] = {}
+        self.written: dict[str, tuple[str, ...]] = {}  # commit sha -> paths it wrote
+        self.comparisons: dict[tuple[str, str], tuple[tuple[ChangedFile, ...], bool]] = {}
 
     async def snapshot(self, trigger: Trigger, *, max_diff_chars: int) -> Snapshot:
         return self._snapshot.model_copy(update={"trigger": trigger})
@@ -54,6 +56,15 @@ class FakeForge:
 
     async def get_commit(self, repo: RepoRef, sha: str) -> tuple[tuple[str, ...], str]:
         return self.commits[sha]
+
+    async def compare_paths(
+        self, repo: RepoRef, base_sha: str, head_sha: str
+    ) -> tuple[tuple[ChangedFile, ...], bool]:
+        if scripted := self.comparisons.get((base_sha, head_sha)):
+            return scripted
+        paths = sorted(self.written.get(head_sha, ()))
+        changes = (ChangedFile(path=p, status="modified", previous_path=None) for p in paths)
+        return tuple(changes), False
 
     async def find_open_pr_by_head(self, repo: RepoRef, head_branch: str) -> str | None:
         return self.prs.get(head_branch)
@@ -87,6 +98,8 @@ class FakeForge:
                 raise ForgePermanentError("branch exists", status=CONFLICT)
             self.refs[branch] = sha
             self.commits[sha] = ((base_sha,), f"tree-{sha}")
+            self.written[sha] = tuple(files)
+            self.files.update({(sha, path): content for path, content in files.items()})
 
         args = {"branch": branch, "base_sha": base_sha, "files": files, "message": message}
         await self._send("create_repair_branch", args, apply)

@@ -5,7 +5,7 @@ Write methods are called only by actions/gateway.py.
 
 from typing import Literal, Protocol
 
-from contextproof_agent.domain.models import RepoRef, Snapshot, Trigger
+from contextproof_agent.domain.models import ChangedFile, RepoRef, Snapshot, Trigger
 
 
 class ForgePort(Protocol):
@@ -23,6 +23,12 @@ class ForgePort(Protocol):
     async def get_ref_sha(self, repo: RepoRef, branch: str) -> str | None: ...
 
     async def get_commit(self, repo: RepoRef, sha: str) -> tuple[tuple[str, ...], str]: ...
+
+    async def compare_paths(
+        self, repo: RepoRef, base_sha: str, head_sha: str
+    ) -> tuple[tuple[ChangedFile, ...], bool]:
+        """Paths changed between two commits, without rename detection, and `truncated`."""
+        ...
 
     async def find_open_pr_by_head(self, repo: RepoRef, head_branch: str) -> str | None: ...
 
