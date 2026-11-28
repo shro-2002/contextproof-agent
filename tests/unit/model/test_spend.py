@@ -4,7 +4,7 @@ import pytest
 
 from contextproof_agent.cli import main
 from contextproof_agent.store.db import Database
-from tests.unit.model.support import SONNET, new_job
+from tests.unit.model.support import SONNET, new_job, seed_call
 
 INSERT = (
     "INSERT INTO model_calls (call_id, job_id, role, provider, model, request_hash, cost_usd,"
@@ -88,3 +88,20 @@ async def test_spend_fails_closed_on_an_unreadable_database(isolated_cwd, capsys
 async def run_cli(*argv: str) -> int:
     """The CLI owns its event loop, so run it off the test's loop."""
     return await asyncio.to_thread(main, list(argv))
+
+
+async def test_spend_includes_reservations_and_ignores_refused_calls(isolated_cwd, capsys):
+    path = isolated_cwd / "held.db"
+    database = Database(path)
+    database.migrate()
+    job = await new_job(database)
+    await seed_call(database, job, 0.25, outcome="reserved")
+    await seed_call(database, job, 0.0, outcome="price_unknown")
+    await seed_call(
+        database, job, 0.0, outcome="budget_exceeded", started_at="2026-11-28T09:00:00Z"
+    )
+    database.close()
+
+    assert await run_cli("spend", "held.db") == 0
+
+    assert "held.db: $0.2500 (1 live calls)" in capsys.readouterr().out

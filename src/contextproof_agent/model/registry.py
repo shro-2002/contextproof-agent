@@ -1,25 +1,26 @@
-"""Provider registry, budget guard and model-call ledger (MPI sections 3 and 5)."""
+"""Provider registry and the metered provider (MPI sections 3 and 5)."""
 
 import asyncio
 import importlib
 import logging
-import uuid
 from collections.abc import Awaitable, Callable
 from functools import partial
-from typing import NamedTuple, TypeVar
+from typing import TypeVar
 
 from contextproof_agent.audit.log import AuditLog
 from contextproof_agent.config import Settings
 from contextproof_agent.domain.errors import (
     BudgetExceeded,
     ConfigError,
+    KillSwitchEngaged,
     ModelOutputTruncated,
+    ModelPriceUnknown,
     ModelRefusal,
     ModelRetryableError,
     ModelSchemaError,
     ReplayMiss,
 )
-from contextproof_agent.model.pricing import estimate_usd, is_priced
+from contextproof_agent.model.ledger import BudgetGuard, Call
 from contextproof_agent.model.provider import (
     ClassifyRequest,
     ClassifyResult,
@@ -41,9 +42,11 @@ PROVIDER_VARIABLES = {"classify": "CPA_CLASSIFIER_PROVIDER", "verify": "CPA_VERI
 # Models with server-side refusal fallback (MPI 5.1); membership is confirmed by WP-17's probe.
 SERVER_FALLBACK_MODELS = frozenset({"claude-sonnet-5-5"})
 MAX_OUTPUT_TOKENS = 16_000
-DATE_CHARS = len("YYYY-MM-DD")
+# These cost nothing, so they skip admission; every other provider is paid (MPI section 3).
+FREE_PROVIDERS = frozenset({"replay", "scripted"})
 
 OUTCOMES: tuple[tuple[type[BaseException], str], ...] = (
+    (ModelPriceUnknown, "price_unknown"),
     (BudgetExceeded, "budget_exceeded"),
     (ReplayMiss, "replay_miss"),
     (ModelOutputTruncated, "truncated"),
@@ -54,14 +57,6 @@ OUTCOMES: tuple[tuple[type[BaseException], str], ...] = (
     (asyncio.CancelledError, "cancelled"),
 )
 UNCLASSIFIED_OUTCOME = "permanent_error"
-
-RUN_SPEND = "SELECT COALESCE(SUM(cost_usd), 0) FROM model_calls WHERE job_id = ?"
-DAY_SPEND = "SELECT COALESCE(SUM(cost_usd), 0) FROM model_calls WHERE substr(started_at, 1, ?) = ?"
-INSERT_CALL = (
-    "INSERT INTO model_calls (call_id, job_id, role, provider, model, request_hash,"
-    " input_tokens, output_tokens, cost_usd, outcome, started_at, finished_at)"
-    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-)
 
 ResultT = TypeVar("ResultT", ClassifyResult, VerifyResult)
 
@@ -119,48 +114,6 @@ def _provider_class(name: str, variable: str) -> type:
     return getattr(module, class_name)
 
 
-class BudgetGuard:
-    """Run and UTC-day spend caps, checked before a call is made (MPI section 3)."""
-
-    def __init__(self, db: Database, audit: AuditLog, settings: Settings) -> None:
-        self.db = db
-        self.audit = audit
-        self.settings = settings
-
-    async def check(
-        self, run_id: str, prompt_chars: int, max_output_tokens: int, model: str
-    ) -> None:
-        """Raise BudgetExceeded if spend so far plus this call's estimate passes a cap."""
-        estimate = estimate_usd(model, prompt_chars, max_output_tokens)
-        run_spent, day_spent = await self._spent(run_id)
-        caps = (
-            ("run", run_spent, self.settings.max_run_cost_usd),
-            ("day", day_spent, self.settings.max_daily_cost_usd),
-        )
-        for scope, spent, limit in caps:
-            if spent + estimate > limit:
-                details = {"scope": scope, "spent": spent, "limit": limit}
-                await self.audit.append("system", "budget.exceeded", details, run_id)
-                raise BudgetExceeded(f"{scope} budget exceeded", **details)
-
-    async def _spent(self, run_id: str) -> tuple[float, float]:
-        today = self.db.now()[:DATE_CHARS]
-        return await self.db.read(
-            lambda conn: (
-                conn.execute(RUN_SPEND, (run_id,)).fetchone()[0],
-                conn.execute(DAY_SPEND, (DATE_CHARS, today)).fetchone()[0],
-            )
-        )
-
-
-class _Call(NamedTuple):
-    run_id: str
-    role: Role
-    model: str
-    request_hash: str
-    started_at: str
-
-
 def _outcome(error: BaseException) -> str:
     matches = (outcome for kind, outcome in OUTCOMES if isinstance(error, kind))
     return next(matches, UNCLASSIFIED_OUTCOME)
@@ -202,31 +155,38 @@ class MeteredProvider:
         req: ClassifyRequest | VerifyRequest,
         send: Callable[[], Awaitable[ResultT]],
     ) -> ResultT:
-        run_id = req.meta.run_id
         req_hash = request_hash(role, model, req.payload)
-        call = _Call(run_id, role, model, req_hash, self.db.now())
+        call = Call(req.meta.run_id, role, self.name, model, req_hash, self.db.now())
+        if self.name in FREE_PROVIDERS:
+            return await self._send_free(call, send)
         # ponytail: the estimate counts the payload, not the system prompt (WP-18), which is
         # tiny next to the 16,000 output tokens assumed.
-        prompt_chars = len(req.payload.model_dump_json())
+        return await self._send_paid(call, send, len(req.payload.model_dump_json()))
+
+    async def _send_free(self, call: Call, send: Callable[[], Awaitable[ResultT]]) -> ResultT:
         try:
-            await self.guard.check(run_id, prompt_chars, MAX_OUTPUT_TOKENS, model)
             result = await send()
         except BaseException as err:  # cancellation must leave a row too
-            await self._record(call, _outcome(err), _billed_usage(err))
+            await self.guard.record(call, _outcome(err), _billed_usage(err))
             raise
-        await self._record(call, "ok", result.usage)
+        await self.guard.record(call, "ok", result.usage)
         return result
 
-    async def _record(self, call: _Call, outcome: str, usage: ModelUsage | None) -> None:
-        used = usage or ModelUsage(
-            provider=self.name, model=call.model, input_tokens=0, output_tokens=0, cost_usd=0.0
-        )
-        row = (
-            f"call_{uuid.uuid4().hex}", call.run_id, call.role, used.provider, used.model,
-            call.request_hash, used.input_tokens, used.output_tokens, used.cost_usd, outcome,
-            call.started_at, self.db.now(),
-        )  # fmt: skip
-        await self.db.write(lambda conn: conn.execute(INSERT_CALL, row))
-        if usage and usage.provider != ReplayProvider.name and not is_priced(usage.model):
-            payload = {"model": usage.model}
-            await self.audit.append("model", "model.price_unknown", payload, call.run_id)
+    async def _send_paid(
+        self, call: Call, send: Callable[[], Awaitable[ResultT]], prompt_chars: int
+    ) -> ResultT:
+        try:
+            estimate = await self.guard.reserve(call, prompt_chars, MAX_OUTPUT_TOKENS)
+        except asyncio.CancelledError:
+            await self.guard.release(call)  # cancelled before dispatch
+            raise
+        try:
+            result = await send()
+        except KillSwitchEngaged:
+            await self.guard.release(call)  # refused before dispatch
+            raise
+        except BaseException as err:  # may have been billed, so the cost stays counted
+            await self.guard.settle(call, _outcome(err), _billed_usage(err), estimate)
+            raise
+        await self.guard.settle(call, "ok", result.usage, estimate)
+        return result

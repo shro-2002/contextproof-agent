@@ -13,8 +13,9 @@ from contextproof_agent.control.killswitch import (
 )
 from contextproof_agent.domain.errors import ConfigError
 from contextproof_agent.forge.base import ForgePort
+from contextproof_agent.model.ledger import prepare_ledger
 from contextproof_agent.model.provider import ModelProvider
-from contextproof_agent.model.registry import get_provider
+from contextproof_agent.model.registry import MeteredProvider, get_provider
 from contextproof_agent.pipeline import (
     act,
     classify,
@@ -64,6 +65,9 @@ def build_runtime(
     db = Database(settings.db_path)
     db.migrate()
     audit = AuditLog(db, settings.secret_values())
+    prepare_ledger(db, audit, settings)
+    classifier = MeteredProvider(classifier, db, audit, settings)
+    verifier = MeteredProvider(verifier, db, audit, settings)
     actions, control = ActionStore(db), ControlStore(db)
     inflight = InFlightRegistry(kill_state_reader(control))
     close_admission_at_startup(control, inflight)

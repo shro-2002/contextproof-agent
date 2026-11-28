@@ -16,21 +16,11 @@ from tests.unit.model.support import (
     SONNET,
     FakeProvider,
     classify_request,
+    expected_estimate,
     ledger,
     usage,
     verify_request,
 )
-
-
-async def test_unknown_model_call_costs_zero_and_is_audited(db, audit, make_settings, job_id):
-    inner = FakeProvider(answer="claude-unknown", cost=0.0)
-    provider = MeteredProvider(inner, db, audit, make_settings())
-
-    await provider.classify(classify_request("e1", run_id=job_id), model=SONNET, timeout_s=1)
-
-    (event,) = [e for e in audit.events if e.type == "model.price_unknown"]
-    assert (event.actor, event.payload) == ("model", {"model": "claude-unknown"})
-    assert (await ledger(db))[0]["cost_usd"] == 0.0
 
 
 async def test_ok_call_records_the_answering_model_and_usage(db, audit, make_settings, job_id):
@@ -72,13 +62,16 @@ async def test_verify_calls_are_guarded_and_recorded(db, audit, make_settings, j
 )
 async def test_every_failed_call_inserts_one_row(db, audit, make_settings, job_id, error, outcome):
     provider = MeteredProvider(FakeProvider(error), db, audit, make_settings())
+    req = classify_request("e1", run_id=job_id)
 
     with pytest.raises(type(error)) as caught:
-        await provider.classify(classify_request("e1", run_id=job_id), model=SONNET, timeout_s=1)
+        await provider.classify(req, model=SONNET, timeout_s=1)
 
     assert caught.value is error
     (row,) = await ledger(db)
-    assert (row["outcome"], row["model"], row["cost_usd"]) == (outcome, SONNET, 0.0)
+    assert (row["outcome"], row["model"]) == (outcome, SONNET)
+    # Dispatched and no usage reported: the reserved estimate stands (ADR-024).
+    assert row["cost_usd"] == expected_estimate(req) > 0
 
 
 async def test_billed_usage_on_a_failed_call_is_counted(db, audit, make_settings, job_id):
@@ -109,4 +102,5 @@ async def test_cancelling_a_pending_call_records_cancelled(db, audit, make_setti
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    assert [r["outcome"] for r in await ledger(db)] == ["cancelled"]
+    (row,) = await ledger(db)
+    assert (row["outcome"], row["cost_usd"]) == ("cancelled", expected_estimate(req))

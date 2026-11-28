@@ -7,7 +7,7 @@ from contextproof_agent.domain.errors import (
     ConfigError,
 )
 from contextproof_agent.model import registry
-from contextproof_agent.model.pricing import PRICE_TABLE, cost_usd, estimate_usd, is_priced
+from contextproof_agent.model.pricing import PRICE_TABLE, cost_usd, estimate_usd, price_for
 from contextproof_agent.model.registry import (
     MAX_OUTPUT_TOKENS,
     SERVER_FALLBACK_MODELS,
@@ -23,6 +23,7 @@ from tests.unit.model.support import (
     classify_request,
     ledger,
     new_job,
+    seed_call,
     verify_request,
 )
 
@@ -31,35 +32,29 @@ OUTPUT_TOKENS_FOR_TWO_CENTS = 2_000  # Sonnet: 2,000 x $10 per million = $0.02
 MILLION = 1_000_000
 
 
-async def seed_spend(db, job_id, cost, started_at="2026-11-28T08:00:00Z"):
-    await db.write(
-        lambda c: c.execute(
-            "INSERT INTO model_calls (call_id, job_id, role, provider, model, request_hash,"
-            " cost_usd, outcome, started_at) VALUES (?, ?, 'classify', 'anthropic', ?, 'h',"
-            " ?, 'ok', ?)",
-            (f"call-{job_id}-{started_at}-{cost}", job_id, SONNET, cost, started_at),
-        )
-    )
-
-
 @pytest.mark.parametrize(
     ("model", "expected"), [(SONNET, 2.0 + 10.0), (HAIKU, 0.1 + 0.5), (OPUS, 4.0 + 20.0)]
 )
 def test_price_table_costs(model, expected):
-    assert cost_usd(model, MILLION, MILLION) == pytest.approx(expected)
-    assert cost_usd(model, 0, 0) == 0.0
+    price = price_for(model)
+
+    assert cost_usd(price, MILLION, MILLION) == pytest.approx(expected)
+    assert cost_usd(price, 0, 0) == 0.0
+    # (4,000 chars / 4) x input + 1,000 x output, per million.
+    assert estimate_usd(price, 4_000, 1_000) == pytest.approx(expected / 1_000)
 
 
 def test_price_table_is_exactly_the_documented_models():
     assert set(PRICE_TABLE) == {SONNET, HAIKU, OPUS}
 
 
-def test_unknown_model_price_conservative_estimate():
-    assert not is_priced("claude-unknown")
-    assert cost_usd("claude-unknown", MILLION, MILLION) == 0.0
-    assert estimate_usd("claude-unknown", 4_000, 1_000) == estimate_usd(OPUS, 4_000, 1_000)
-    # (4,000 chars / 4) x $4 + 1,000 x $20, per million.
-    assert estimate_usd(OPUS, 4_000, 1_000) == pytest.approx(0.024)
+def test_unlisted_model_has_no_price_unless_the_owner_adds_one():
+    assert price_for("claude-unknown") is None
+    assert price_for("claude-unknown", {"claude-unknown": (1.0, 2.0)}) == (1.0, 2.0)
+
+
+def test_owner_price_cannot_lower_a_built_in_price():
+    assert price_for(SONNET, {SONNET: (0.000001, 0.000001)}) == PRICE_TABLE[SONNET]
 
 
 @pytest.mark.parametrize(
@@ -70,7 +65,7 @@ async def test_budget_run_and_day_caps_block_call(
     db, audit, make_settings, job_id, scope, env, earlier_spend, limit
 ):
     """AC5. The day's earlier spend belongs to another run, so only the day cap sees it."""
-    await seed_spend(db, await new_job(db, "c"), earlier_spend)
+    await seed_call(db, await new_job(db, "c"), earlier_spend)
     inner = FakeProvider()
     provider = MeteredProvider(inner, db, audit, make_settings(**env))
 
@@ -89,11 +84,11 @@ async def test_budget_run_and_day_caps_block_call(
 
 
 async def test_guard_allows_a_call_exactly_at_the_cap(db, audit, make_settings, job_id):
-    estimate = estimate_usd(SONNET, 0, OUTPUT_TOKENS_FOR_TWO_CENTS)
+    estimate = estimate_usd(price_for(SONNET), 0, OUTPUT_TOKENS_FOR_TWO_CENTS)
     guard = BudgetGuard(db, audit, make_settings(CPA_MAX_RUN_COST_USD=str(estimate)))
 
     await guard.check(job_id, 0, OUTPUT_TOKENS_FOR_TWO_CENTS, SONNET)
-    await seed_spend(db, job_id, 0.000001)
+    await seed_call(db, job_id, 0.000001)
 
     with pytest.raises(BudgetExceeded):
         await guard.check(job_id, 0, OUTPUT_TOKENS_FOR_TWO_CENTS, SONNET)
@@ -101,7 +96,7 @@ async def test_guard_allows_a_call_exactly_at_the_cap(db, audit, make_settings, 
 
 async def test_run_spend_is_per_run(db, audit, make_settings, job_id):
     other = await new_job(db, "c")
-    await seed_spend(db, other, 0.49)
+    await seed_call(db, other, 0.49)
     guard = BudgetGuard(db, audit, make_settings())
 
     await guard.check(job_id, 0, MAX_OUTPUT_TOKENS, SONNET)
@@ -109,15 +104,6 @@ async def test_run_spend_is_per_run(db, audit, make_settings, job_id):
     with pytest.raises(BudgetExceeded) as caught:
         await guard.check(other, 0, MAX_OUTPUT_TOKENS, SONNET)
     assert caught.value.context["scope"] == "run"
-
-
-async def test_unknown_model_cannot_slip_under_the_cap(db, audit, make_settings, job_id):
-    guard = BudgetGuard(db, audit, make_settings(CPA_MAX_RUN_COST_USD="0.20"))
-
-    await guard.check(job_id, 0, MAX_OUTPUT_TOKENS, SONNET)  # $0.16
-
-    with pytest.raises(BudgetExceeded):
-        await guard.check(job_id, 0, MAX_OUTPUT_TOKENS, "claude-unknown")  # $0.32
 
 
 async def test_prompt_size_counts_towards_the_estimate(db, audit, make_settings, job_id):
@@ -129,12 +115,12 @@ async def test_prompt_size_counts_towards_the_estimate(db, audit, make_settings,
 
 async def test_day_boundary_uses_utc_date(db, audit, make_settings, job_id, clock):
     other = await new_job(db, "c")
-    await seed_spend(db, other, 5.0, started_at="2026-11-27T23:59:59Z")
+    await seed_call(db, other, 5.0, started_at="2026-11-27T23:59:59Z")
     guard = BudgetGuard(db, audit, make_settings())
 
     await guard.check(job_id, 0, MAX_OUTPUT_TOKENS, SONNET)  # yesterday does not count
 
-    await seed_spend(db, other, 5.0, started_at="2026-11-28T00:00:00Z")
+    await seed_call(db, other, 5.0, started_at="2026-11-28T00:00:00Z")
     with pytest.raises(BudgetExceeded):
         await guard.check(job_id, 0, MAX_OUTPUT_TOKENS, SONNET)
 

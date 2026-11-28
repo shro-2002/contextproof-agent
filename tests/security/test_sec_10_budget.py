@@ -7,7 +7,7 @@ import pytest
 
 from contextproof_agent.audit.log import AuditLog
 from contextproof_agent.config import load_settings
-from contextproof_agent.domain.errors import BudgetExceeded
+from contextproof_agent.domain.errors import BudgetExceeded, ModelPriceUnknown
 from contextproof_agent.model.registry import MeteredProvider
 from contextproof_agent.store.db import Database
 from tests.helpers.builders import SECRET
@@ -49,3 +49,20 @@ async def test_sec_10_repeated_calls_over_budget_never_reach_the_provider(db, ca
     rows = await ledger(db)
     assert len(rows) == ATTEMPTS
     assert {(row["outcome"], row["cost_usd"]) for row in rows} == {("budget_exceeded", 0.0)}
+
+
+async def test_sec_10_unpriced_model_never_reaches_the_provider(db):
+    """ADR-024: a model without a price is never called, however large the caps are."""
+    settings = load_settings({"GITHUB_WEBHOOK_SECRET": SECRET})
+    inner = PricedProvider()
+    provider = MeteredProvider(inner, db, AuditLog(db), settings)
+    request = classify_request("e1", run_id=await new_job(db))
+
+    for _ in range(ATTEMPTS):
+        with pytest.raises(ModelPriceUnknown):
+            await provider.classify(request, model="claude-unlisted", timeout_s=1)
+
+    assert inner.calls == 0
+    rows = await ledger(db)
+    assert {(row["outcome"], row["cost_usd"]) for row in rows} == {("price_unknown", 0.0)}
+    assert len(rows) == ATTEMPTS

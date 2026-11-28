@@ -12,7 +12,7 @@ from contextproof_agent.store.db import Database
 SEARCH_ROOT = Path("var")
 LIVE_SPEND = (
     "SELECT COALESCE(SUM(cost_usd), 0),"
-    " COUNT(*) FILTER (WHERE outcome != 'budget_exceeded')"
+    " COUNT(*) FILTER (WHERE outcome NOT IN ('budget_exceeded', 'price_unknown'))"
     " FROM model_calls WHERE provider != 'replay'"
 )
 

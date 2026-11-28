@@ -1,6 +1,14 @@
 """Generic model requests, outputs and ledger helpers for the WP-16 tests."""
 
+import asyncio
+from pathlib import Path
+
+from contextproof_agent.audit.log import AuditLog
+from contextproof_agent.config import load_settings
+from contextproof_agent.domain.errors import BudgetExceeded
 from contextproof_agent.domain.models import ChangedFile, Evidence, Label, ModelUsage, Trigger
+from contextproof_agent.model.ledger import BudgetGuard, Call
+from contextproof_agent.model.pricing import estimate_usd, price_for
 from contextproof_agent.model.provider import (
     ClassifyOutput,
     ClassifyPayload,
@@ -16,6 +24,7 @@ from contextproof_agent.model.provider import (
     VerifyRequest,
     VerifyResult,
 )
+from contextproof_agent.model.registry import MAX_OUTPUT_TOKENS
 from contextproof_agent.store.db import Database
 from contextproof_agent.store.jobs import JobStore
 
@@ -130,3 +139,38 @@ class FakeProvider:
     async def verify(self, req, *, model, timeout_s):
         self.calls += 1
         return verify_result("e1", model=self.answer)
+
+
+def expected_estimate(req, model: str = SONNET) -> float:
+    """What admission reserves for `req` (MPI section 3 step 2)."""
+    chars = len(req.payload.model_dump_json())
+    return estimate_usd(price_for(model), chars, MAX_OUTPUT_TOKENS)
+
+
+async def seed_call(db, job_id, cost, *, outcome="ok", started_at="2026-11-28T08:00:00Z"):
+    row = (f"call-{job_id}-{started_at}-{cost}", job_id, SONNET, cost, outcome, started_at)
+    query = (
+        "INSERT INTO model_calls (call_id, job_id, role, provider, model, request_hash,"
+        " cost_usd, outcome, started_at) VALUES (?, ?, 'classify', 'anthropic', ?, 'h', ?, ?, ?)"
+    )
+    await db.write(lambda conn: conn.execute(query, row))
+
+
+def reserve_in_child(db_path, run_id, env, ready, go, results):
+    """Second-process half of the reservation race: one admission attempt on a shared file."""
+
+    async def attempt():
+        db = Database(Path(db_path))
+        guard = BudgetGuard(db, AuditLog(db), load_settings(env))
+        call = Call(run_id, "classify", "anthropic", SONNET, "h", db.now())
+        ready.put(run_id)
+        go.wait(timeout=30)
+        try:
+            await guard.reserve(call, 0, MAX_OUTPUT_TOKENS)
+            results.put("admitted")
+        except BudgetExceeded as err:
+            results.put(err.context["scope"])
+        finally:
+            db.close()
+
+    asyncio.run(attempt())
