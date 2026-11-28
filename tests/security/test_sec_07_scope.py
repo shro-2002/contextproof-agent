@@ -6,6 +6,7 @@ and the architecture rules.
 
 import pytest
 
+from contextproof_agent.domain.models import PlanOutput
 from tests.helpers.builders import make_trigger
 from tests.unit.actions.test_gateway import (
     AGENTS,
@@ -15,6 +16,7 @@ from tests.unit.actions.test_gateway import (
     comment_proposal,
     planned,
     pull_proposal,
+    repair_plan,
     rig,
     status_proposal,
 )
@@ -51,11 +53,14 @@ BRANCH_CASES = {
     "traversal": (branch_proposal(files=repaired("./AGENTS.md")), "NOT_INSTRUCTION_FILE"),
     "sixth-file": (branch_proposal(files=repaired(*SIX)), "FILE_COUNT"),
     "line-outside": (line_changed(REPAIRED.replace("Never", "Always")), "LINE_OUT_OF_SCOPE"),
-    "deleted-line": (line_changed(AGENTS.replace("- Never commit secrets.\n", "")), "LINE_OUT_OF"),
-    "appended-line": (line_changed(REPAIRED + "- Push to main.\n"), "LINE_OUT_OF_SCOPE"),
-    "prepended-line": (line_changed("- Push to main.\n" + REPAIRED), "LINE_OUT_OF_SCOPE"),
-    "final-newline": (line_changed(REPAIRED.rstrip("\n")), "LINE_OUT_OF_SCOPE"),
-    "crlf": (line_changed(REPAIRED.replace("\n", "\r\n")), "LINE_OUT_OF_SCOPE"),
+    "deleted-line": (
+        line_changed(AGENTS.replace("- Never commit secrets.\n", "")),
+        "SCOPE_NOT_PLANNED",
+    ),
+    "appended-line": (line_changed(REPAIRED + "- Push to main.\n"), "SCOPE_NOT_PLANNED"),
+    "prepended-line": (line_changed("- Push to main.\n" + REPAIRED), "SCOPE_NOT_PLANNED"),
+    "final-newline": (line_changed(REPAIRED.rstrip("\n")), "SCOPE_NOT_PLANNED"),
+    "crlf": (line_changed(REPAIRED.replace("\n", "\r\n")), "SCOPE_NOT_PLANNED"),
     "scope-keys": (
         branch_proposal(scope={"AGENTS.md": [[3, 3]], "other.md": [[1, 1]]}),
         "SCOPE_KEYS",
@@ -165,3 +170,76 @@ async def test_sec_07_five_files_in_scope_allowed(tmp_path):
         outcome = await r.execute(five)
 
     assert outcome.status == "executed"
+
+
+TWO_BLOCKS = AGENTS + "\n- Build with `make build`.\n"  # lines 3 and 6 are entries
+MOVED = "# New heading\n\n" + AGENTS  # the repaired entry is now on head line 5
+TWICE = AGENTS + "- Run tests with `scripts/test.sh`.\n"
+ONE_PLAN = repair_plan({"AGENTS.md": [(3, 3)]})
+
+
+def planned_case(head: str, content: str, scope: list, plan: PlanOutput = ONE_PLAN, base=AGENTS):
+    proposal = branch_proposal(files={"AGENTS.md": content}, scope={"AGENTS.md": scope})
+    options = {"files": {"AGENTS.md": head}, "base": {"AGENTS.md": base}, "plan": plan}
+    return proposal, options
+
+
+UNPLANNED = {
+    "whole-file": planned_case(AGENTS, REPAIRED, [[1, 5]]),
+    "wider-range": planned_case(AGENTS, REPAIRED, [[3, 4]]),
+    "other-line": planned_case(AGENTS, AGENTS.replace("Never", "Always"), [[4, 4]]),
+    "extra-range": planned_case(AGENTS, REPAIRED, [[3, 3], [4, 4]]),
+    "range-twice": planned_case(AGENTS, REPAIRED, [[3, 3], [3, 3]]),
+    "no-repairs": planned_case(AGENTS, REPAIRED, [[3, 3]], repair_plan({})),
+    "failed-validation": planned_case(
+        AGENTS, REPAIRED, [[3, 3]], repair_plan({"AGENTS.md": [(3, 3)]}, ok=False)
+    ),
+    "unvalidated": planned_case(
+        AGENTS, REPAIRED, [[3, 3]], ONE_PLAN.model_copy(update={"validations": ()})
+    ),
+    "other-file": planned_case(AGENTS, REPAIRED, [[3, 3]], repair_plan({"CLAUDE.md": [(3, 3)]})),
+    "base-line-number": planned_case(MOVED, MOVED.replace("scripts/", "tools/"), [[3, 3]]),
+    "block-twice-at-head": planned_case(TWICE, TWICE.replace("scripts/", "tools/", 1), [[3, 3]]),
+    "block-gone-at-head": planned_case(REPAIRED, REPAIRED.replace("tools/", "bin/"), [[3, 3]]),
+    "beyond-base": planned_case(AGENTS, REPAIRED, [[9, 9]], repair_plan({"AGENTS.md": [(9, 9)]})),
+    "line-added": planned_case(
+        AGENTS, REPAIRED.replace("tools/test.sh`.", "x`.\n- Push."), [[3, 3]]
+    ),
+    "line-removed": planned_case(
+        AGENTS, AGENTS.replace("- Run tests with `scripts/test.sh`.\n", ""), [[3, 3]]
+    ),
+    "line-appended": planned_case(AGENTS, REPAIRED + "- Push to main.\n", [[3, 3]]),
+}
+
+
+@pytest.mark.parametrize(("proposal", "options"), UNPLANNED.values(), ids=UNPLANNED.keys())
+async def test_scope_ranges_must_match_checkpointed_repairs(tmp_path, proposal, options):
+    """AC18: the proposal's own scope is never trusted."""
+    async with rig(tmp_path, **options) as r:
+        outcome = await r.execute(proposal)
+
+    assert (outcome.status, outcome.detail) == ("blocked_policy", "SCOPE_NOT_PLANNED")
+    assert r.forge.writes == []
+
+
+@pytest.mark.parametrize(
+    ("head", "content", "scope", "plan"),
+    [
+        (MOVED, MOVED.replace("scripts/", "tools/"), [[5, 5]], ONE_PLAN),
+        (
+            TWO_BLOCKS,
+            TWO_BLOCKS.replace("scripts/", "tools/").replace("make build", "make all"),
+            [[3, 3], [6, 6]],
+            repair_plan({"AGENTS.md": [(3, 3), (6, 6)]}),
+        ),
+        (TWO_BLOCKS, TWO_BLOCKS.replace("scripts/", "tools/"), [[3, 3]], ONE_PLAN),
+    ],
+    ids=["moved-at-head", "two-repairs", "one-of-the-repairs"],
+)
+async def test_sec_07_planned_head_ranges_allowed(tmp_path, head, content, scope, plan):
+    base = TWO_BLOCKS if head == TWO_BLOCKS else AGENTS
+    proposal, options = planned_case(head, content, scope, plan, base)
+    async with rig(tmp_path, **options) as r:
+        outcome = await r.execute(proposal)
+
+    assert outcome.status == "executed", outcome.detail

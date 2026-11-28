@@ -24,7 +24,12 @@ from contextproof_agent.domain.models import (
     ActionOutcome,
     ActionProposal,
     ActionType,
+    FinalVerdict,
+    Label,
     PlanOutput,
+    Repair,
+    RepairValidation,
+    Snapshot,
     Trigger,
 )
 from contextproof_agent.pipeline import act
@@ -51,12 +56,14 @@ class Rig:
     forge: FakeForge
     trigger: Trigger
     run_id: str
+    recorded: list | None = None  # the audit log, kept readable after the runtime closes
 
     async def execute(self, proposal: ActionProposal) -> ActionOutcome:
         return await self.runtime.gateway.execute(self.run_id, proposal)
 
     def events(self, kind: str = "action.outcome") -> list[dict]:
-        return [event.payload for event in self.runtime.audit.events if event.type == kind]
+        logged = self.runtime.audit.events if self.recorded is None else self.recorded
+        return [event.payload for event in logged if event.type == kind]
 
     def statuses(self) -> list[str]:
         return [payload["status"] for payload in self.events()]
@@ -74,11 +81,58 @@ class Rig:
                 await asyncio.sleep(0.001)
 
 
+def repair_plan(ranges: dict[str, list[tuple[int, int]]], *, ok: bool = True) -> PlanOutput:
+    """A PLANNING checkpoint with one repair per `(path, merge-base line range)`."""
+    verdicts, validations = [], []
+    for path, blocks in ranges.items():
+        for first, last in blocks:
+            entry = f"{path}:{first}-{last}"
+            repair = Repair(
+                entry_id=entry, file=path, line_start=first, line_end=last,
+                original="old", repaired="new", substitutions=(),
+            )  # fmt: skip
+            verdicts.append(
+                FinalVerdict(
+                    entry_id=entry,
+                    label=Label.STALE_FACT,
+                    source="classifier+verifier",
+                    reason_code="AGREED",
+                    cited_evidence=(),
+                    repair=repair,
+                    needs_human_review=False,
+                )
+            )
+            failed = () if ok else ("R6",)
+            validations.append(RepairValidation(entry_id=entry, ok=ok, failed_rules=failed))
+    return PlanOutput(
+        final_verdicts=tuple(verdicts), validations=tuple(validations), proposals=(),
+        new_file_contents={}, verified_repairs=(), effective_guard_findings=(),
+    )  # fmt: skip
+
+
+async def to_acting(runtime: Runtime, run_id: str, snapshot: Snapshot, plan: PlanOutput) -> None:
+    """Move a queued run to ACTING with the two checkpoints the gateway reads."""
+    steps = (
+        (RunState.SNAPSHOTTING, None, None),
+        (RunState.EXTRACTING, "SNAPSHOTTING", snapshot),
+        (RunState.EVIDENCE, None, None),
+        (RunState.PLANNING, None, None),
+        (RunState.ACTING, "PLANNING", plan),
+    )
+    for state, stage, output in steps:
+        await runtime.jobs.transition(run_id, state, stage=stage, output=output)
+
+
 @contextlib.asynccontextmanager
-async def rig(tmp_path, *, trigger=None, grace_ms=0, files=None, snapshotted=True, env=None):
+async def rig(
+    tmp_path, *, trigger=None, grace_ms=0, files=None, base=None, plan=None,
+    snapshotted=True, env=None,
+):  # fmt: skip
     trigger = trigger or make_trigger()
     files = files or {"AGENTS.md": AGENTS}
-    snapshot = make_snapshot(trigger).model_copy(update={"instruction_files_head": files})
+    contents = {"instruction_files_base": base or files, "instruction_files_head": files}
+    snapshot = make_snapshot(trigger).model_copy(update=contents)
+    plan = plan or repair_plan({path: [(STALE_LINE, STALE_LINE)] for path in files})
     forge = FakeForge(snapshot, files={(trigger.head_sha, p): t for p, t in files.items()})
     values = {
         "GITHUB_WEBHOOK_SECRET": SECRET,
@@ -90,11 +144,10 @@ async def rig(tmp_path, *, trigger=None, grace_ms=0, files=None, snapshotted=Tru
     try:
         run_id, _ = await runtime.jobs.create_or_get(trigger)
         if snapshotted:
-            await runtime.jobs.transition(run_id, RunState.SNAPSHOTTING)
-            await runtime.jobs.transition(
-                run_id, RunState.EXTRACTING, stage="SNAPSHOTTING", output=snapshot
-            )
-        yield Rig(runtime, forge, trigger, run_id)
+            await to_acting(runtime, run_id, snapshot, plan)
+        harness = Rig(runtime, forge, trigger, run_id)
+        yield harness
+        harness.recorded = runtime.audit.events
     finally:
         runtime.close()
 
@@ -214,14 +267,11 @@ async def test_a_later_attempt_skips_create_once_actions(tmp_path):
     async with rig(tmp_path) as r:
         first = r.run_id
         created = await r.execute(branch_proposal())
-        for state in (RunState.EVIDENCE, RunState.FAILED):
-            await r.runtime.jobs.transition(first, state)
+        snapshot = await r.runtime.jobs.stage_output(first, "SNAPSHOTTING", Snapshot)
+        plan = await r.runtime.jobs.stage_output(first, "PLANNING", PlanOutput)
+        await r.runtime.jobs.transition(first, RunState.FAILED)
         r.run_id = await r.runtime.jobs.create_next_attempt(first)
-        snapshot = await r.forge.snapshot(r.trigger, max_diff_chars=1)
-        await r.runtime.jobs.transition(r.run_id, RunState.SNAPSHOTTING)
-        await r.runtime.jobs.transition(
-            r.run_id, RunState.EXTRACTING, stage="SNAPSHOTTING", output=snapshot
-        )
+        await to_acting(r.runtime, r.run_id, snapshot, plan)
         again = await r.execute(branch_proposal(files={"AGENTS.md": AGENTS}))
         pull = await r.execute(pull_proposal())
         row = await r.row(branch_proposal())
@@ -494,6 +544,22 @@ async def test_acting_ignores_another_pr_numbers_repair_branch(tmp_path):
         output = await act.run(acting_context(r, branch_proposal()))
 
     assert [outcome.status for outcome in output.outcomes] == ["executed"]
+
+
+async def test_existing_repair_pr_ignores_fork_and_lookalike_heads(tmp_path):
+    """AC19: neither a fork nor a look-alike branch can suppress the repair."""
+    forked, lookalike = "contextproof/repair/pr-7-1234567", "contextproof/repair/pr-7-evil"
+    urls = ["local://attacker/pull/1", "local://local/demo-repo/pull/2"]
+    async with rig(tmp_path) as r:
+        r.forge.prs.update(zip((forked, lookalike), urls, strict=True))
+        r.forge.pr_head_repos[forked] = "attacker/demo-repo"
+        output = await act.run(acting_context(r, branch_proposal(), pull_proposal()))
+
+    assert [outcome.status for outcome in output.outcomes] == ["executed", "executed"]
+    assert r.written() == ["create_repair_branch", "open_pull_request"]
+    recorded = json.dumps([outcome.model_dump(mode="json") for outcome in output.outcomes])
+    recorded += json.dumps(r.events())
+    assert not any(url in recorded for url in urls), "the comment is built from these outcomes"
 
 
 async def test_acting_ends_the_run_on_a_tampered_branch(tmp_path):

@@ -24,6 +24,7 @@ from tests.unit.actions.test_gateway import (
     comment_proposal,
     planned,
     pull_proposal,
+    repair_plan,
     rig,
     status_proposal,
 )
@@ -404,7 +405,8 @@ async def test_large_content_reconciles_from_the_stored_row(tmp_path):
     large = REPAIRED + "x" * LARGE_BODY_CHARS + "\n"
     big_branch = branch_proposal(files={"AGENTS.md": large}, scope={"AGENTS.md": [[3, 5]]})
     big_comment = comment_proposal(text="y" * LARGE_BODY_CHARS)
-    async with rig(tmp_path, files={"AGENTS.md": AGENTS + "old\n"}) as r:
+    wide = repair_plan({"AGENTS.md": [(3, 5)]})
+    async with rig(tmp_path, files={"AGENTS.md": AGENTS + "old\n"}, plan=wide) as r:
         for action in (big_branch, big_comment):
             await crash(r, action, applied=True)
             assert (await r.runtime.gateway.reconcile(action.idempotency_key)).status == "executed"
