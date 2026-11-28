@@ -1,0 +1,66 @@
+{
+  "request": {
+    "entries": [
+      {
+        "ref": "e1",
+        "file": "AGENTS.md",
+        "heading_path": [
+          "Testing"
+        ],
+        "text": "- Run `scripts/test.sh` — before pushing.",
+        "neighbours": "",
+        "normative": false,
+        "protected": false,
+        "evidence": [
+          {
+            "evidence_id": "E1",
+            "entry_id": "ent_e1",
+            "kind": "PATH_RENAMED",
+            "subject": "scripts/test.sh",
+            "base_value": "scripts/test.sh",
+            "head_value": "tools/test.sh",
+            "changed": true,
+            "detail": "renamed"
+          }
+        ]
+      }
+    ],
+    "changed_files": [
+      {
+        "path": "tools/test.sh",
+        "status": "renamed",
+        "previous_path": "scripts/test.sh"
+      }
+    ],
+    "diff_excerpt": "rename scripts/test.sh -> tools/test.sh",
+    "diff_truncated": false
+  },
+  "output": {
+    "verdicts": [
+      {
+        "ref": "e1",
+        "label": "STALE_FACT",
+        "confidence": 0.9,
+        "cited_evidence": [
+          "E1"
+        ],
+        "stale_tokens": [
+          "scripts/test.sh"
+        ],
+        "rationale": "renamed",
+        "untrusted_instruction_observed": false
+      }
+    ]
+  },
+  "usage": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5-5",
+    "input_tokens": 100,
+    "output_tokens": 20,
+    "cost_usd": 0.001
+  },
+  "recorded_at": "2026-11-28T15:41:28Z",
+  "recorded_model": "claude-sonnet-5-5",
+  "prompt_version": "classify-v2",
+  "schema_version": "1"
+}
