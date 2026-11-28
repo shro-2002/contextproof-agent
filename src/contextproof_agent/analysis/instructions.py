@@ -29,6 +29,8 @@ HEADING = re.compile(r"^(#{1,6})\s+(.+)$")
 BULLET = re.compile(r"^\s*([-*+]|\d+[.)])\s+")
 # A fence may open on a bullet line. A backtick later on the line means inline code.
 FENCE_OPEN = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?(`{3,}(?=[^`]*$)|~{3,})")
+# Curly apostrophes and quotes (U+2018, U+2019, U+201C, U+201D) read as ASCII.
+TYPOGRAPHIC_QUOTES = str.maketrans("\u2018\u2019\u201c\u201d", "''\"\"")
 NORMATIVE_UPPER_CASE = re.compile(
     r"\b(MUST|MUST NOT|SHALL|SHALL NOT|NEVER|ALWAYS|REQUIRED|DO NOT|DON'T)\b"
 )
@@ -107,7 +109,9 @@ def discover_instruction_files(paths: Sequence[str]) -> list[str]:
 
 
 def is_normative(text: str) -> bool:
-    return bool(NORMATIVE_UPPER_CASE.search(text) or NORMATIVE_ANY_CASE.search(text))
+    """LLD section 3.1: wrapped and curly-quoted phrases match too."""
+    plain = " ".join(text.translate(TYPOGRAPHIC_QUOTES).split())
+    return bool(NORMATIVE_UPPER_CASE.search(plain) or NORMATIVE_ANY_CASE.search(plain))
 
 
 def _read_lines(text: str) -> tuple[list[str], bool]:

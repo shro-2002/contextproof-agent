@@ -1,7 +1,9 @@
 """EXTRACTING stage: Snapshot in, ExtractOutput out (API_CONTRACTS section 1.0)."""
 
 import asyncio
+import gc
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -22,6 +24,10 @@ RUN_ID = "run-1"
 LOOP_WAIT_S = 2
 MAX_FILES = 20
 OVERSIZED_LINES = 40_000
+SIZE_CAP_BYTES = 200 * 1024
+STAGE_TIMEOUT_S = 60
+PROBE_LIMIT_S = 0.5
+PROBE_INTERVAL_S = 0.01
 RULE = PolicyRule(id="SEC-1", file="AGENTS.md", match="secrets", anchor=None, description="d")
 
 
@@ -74,14 +80,13 @@ async def test_extract_stage_builds_extract_output():
     assert output.guard_findings == ()
     assert output.dangling_rule_ids == ()
     assert output.policy_file_changed_in_pr is False
-    assert ctx.audit.events == [
-        (
-            "system",
-            "entries.extracted",
-            {"count_base": 3, "count_head": 3, "files": ["AGENTS.md", "docs/CLAUDE.md"]},
-            RUN_ID,
-        )
-    ]
+    assert ctx.audit.events[0] == (
+        "system",
+        "entries.extracted",
+        {"count_base": 3, "count_head": 3, "files": ["AGENTS.md", "docs/CLAUDE.md"]},
+        RUN_ID,
+    )
+    assert [event[1] for event in ctx.audit.events] == ["entries.extracted", "policy.loaded"]
     assert ExtractOutput.model_validate_json(output.model_dump_json()) == output
 
 
@@ -238,3 +243,103 @@ async def test_refused_instruction_file_counts_towards_the_file_limit():
 
     assert output.incomplete_files == ("a/AGENTS.md", "b/NOTES.md", "pkg19/AGENTS.md")
     assert len(output.head_entries) == MAX_FILES - 1
+
+
+async def test_extract_stage_emits_policy_audit_events(policy_spies):
+    _, finding = policy_spies
+    ctx = make_context(snapshot_with(changed_files=(changed(".contextproof/policy.yml"),)))
+
+    await extract.run(ctx)
+
+    loaded = {
+        "rules": ["SEC-1"],
+        "valid": True,
+        "source_ref": DEFAULT_SHA,
+        "dangling_rule_ids": ["SEC-1"],
+        "policy_file_changed_in_pr": True,
+    }
+    found = {
+        "rule_id": finding.rule_id,
+        "entry_id": finding.entry_id,
+        "change": finding.change,
+        "detail": finding.detail,
+    }
+    assert ctx.audit.events[1:] == [
+        ("policy", "policy.loaded", loaded, RUN_ID),
+        ("policy", "policy.guard_finding", found, RUN_ID),
+    ]
+
+
+async def test_one_guard_event_per_finding(monkeypatch):
+    findings = [
+        GuardFinding(rule_id=f"R-{n}", entry_id=f"ent_{n}", change="context", detail="moved")
+        for n in range(3)
+    ]
+    monkeypatch.setattr(extract, "guard_findings", lambda *args, **kwargs: findings)
+    ctx = make_context(make_snapshot())
+
+    await extract.run(ctx)
+
+    emitted = [e[2]["rule_id"] for e in ctx.audit.events if e[1] == "policy.guard_finding"]
+    assert emitted == ["R-0", "R-1", "R-2"]
+
+
+def worst_case_files(bullet: str) -> dict[str, str]:
+    """The most entries the caps allow: 20 files of 200 KB, one short bullet per line."""
+    text = bullet * (SIZE_CAP_BYTES // len(bullet))
+    return {f"pkg{index:02d}/AGENTS.md": text for index in range(MAX_FILES)}
+
+
+async def longest_loop_gap(stop: asyncio.Event) -> float:
+    longest, last = 0.0, time.monotonic()
+    while not stop.is_set():
+        await asyncio.sleep(PROBE_INTERVAL_S)
+        now = time.monotonic()
+        longest, last = max(longest, now - last), now
+    return longest
+
+
+async def test_extracting_worst_case_under_timeout():
+    base = worst_case_files("- a\n")
+    snapshot = snapshot_with(
+        instruction_files_base=base,
+        instruction_files_head=worst_case_files("- b\n"),
+        policy_target_files=base,
+        changed_files=tuple(changed(path) for path in base),
+    )
+    stop = asyncio.Event()
+    probe = asyncio.create_task(longest_loop_gap(stop))
+    await asyncio.sleep(0)
+    started = time.monotonic()
+
+    output = await extract.run(make_context(snapshot))
+
+    elapsed = time.monotonic() - started
+    stop.set()
+    assert await probe < PROBE_LIMIT_S
+    assert elapsed < STAGE_TIMEOUT_S
+    assert len(output.base_entries) == len(output.head_entries) > 1_000_000
+
+
+@pytest.fixture
+def known_thresholds():
+    """Distinctive settings, so a stage that never restores them cannot go unnoticed."""
+    original = gc.get_threshold()
+    gc.set_threshold(701, 11, 12)
+    yield (701, 11, 12)
+    gc.set_threshold(*original)
+
+
+@pytest.mark.parametrize("is_failing", [False, True])
+async def test_garbage_collector_settings_restored(monkeypatch, known_thresholds, is_failing):
+    def fail(text):
+        raise RuntimeError("policy loader broke")
+
+    if is_failing:
+        monkeypatch.setattr(extract, "load_policy", fail)
+        with pytest.raises(RuntimeError, match="policy loader broke"):
+            await extract.run(make_context(make_snapshot()))
+    else:
+        await extract.run(make_context(make_snapshot()))
+
+    assert gc.get_threshold() == known_thresholds

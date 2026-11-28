@@ -425,3 +425,28 @@ def test_moved_entry_is_neither_edited_nor_new():
     head = entries_of({"AGENTS.md": "## B\n\n\n- rule\n"})
     assert mark_edited_in_pr(base, head, {"AGENTS.md"})[0].edited_in_pr is False
     assert new_head_entries(base, head, {"AGENTS.md"}) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "You must\nnot push to main.",
+        "Commits MUST\n  NOT be amended.",
+        "Do\n  not skip tests.",
+        "This is not\t\tallowed.",
+        "Never mind the gap; only\r\nuse the shared client.",
+        "Don\u2019t edit generated files.",
+        "DON\u2019T edit generated files.",
+        "don\u2018t commit secrets",
+        "Mark it \u201crequired\u00a0to\u201d review.",
+    ],
+)
+def test_normative_wrapped_and_curly_phrases(text):
+    assert is_normative(text) is True
+
+
+def test_normalisation_changes_neither_entry_text_nor_id():
+    (entry,) = extract_entries("AGENTS.md", "- Don\u2019t\n  push.\n").entries
+    assert entry.normative is True
+    assert entry.text == "- Don\u2019t\n  push."
+    assert entry.entry_id == entry_id("AGENTS.md", "- Don\u2019t push.")
