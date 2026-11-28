@@ -5,16 +5,17 @@ parts these tests need: action rows, create-once skips, a grace gate and reconci
 """
 
 import asyncio
+import json
 from typing import ClassVar
 
 import pytest
 
 from contextproof_agent.actions.gateway import ActionGateway
+from contextproof_agent.actions.reconcile import expected_content
 from contextproof_agent.cli import main
 from contextproof_agent.config import load_settings
 from contextproof_agent.domain.errors import ForgePermanentError, ShutdownCancelled
 from contextproof_agent.domain.models import (
-    ActionOutcome,
     ActionType,
     ActOutput,
     ClassifyStageOutput,
@@ -38,42 +39,15 @@ class RowGateway(ActionGateway):
     grace: ClassVar[asyncio.Event | None] = None
     waiting: ClassVar[asyncio.Event | None] = None
 
-    def _outcome(self, proposal_key, action_type, status, forge_ref=None):
-        return ActionOutcome(
-            idempotency_key=proposal_key, action_type=action_type, status=status,
-            detail="", forge_ref=forge_ref,
-        )  # fmt: skip
-
-    async def execute(self, run_id, proposal):
-        key, kind = proposal.idempotency_key, proposal.action_type
-        row = await self._actions.get(key)
-        if row and row.status == "executed":
-            return self._outcome(key, kind, "skipped_duplicate", row.forge_ref)
-        await self._actions.mark_attempted(
-            key, job_id=run_id, action_type=kind, params=proposal.params
-        )
-        try:
-            if self.grace and kind == ActionType.SET_STATUS:
-                await self._inflight.run("forge_write", self._hold())
-        except ShutdownCancelled:
-            await self._actions.mark_outcome(key, self._outcome(key, kind, "cancelled"))
-            raise
-        outcome = await super().execute(run_id, proposal)
-        await self._actions.mark_outcome(key, outcome)
-        return outcome
-
-    async def _hold(self):
-        self.waiting.set()
-        await self.grace.wait()
+    async def _send(self, job, proposal, params):
+        if self.grace and proposal.action_type == ActionType.SET_STATUS:
+            self.waiting.set()
+            await self.grace.wait()
+        return await super()._send(job, proposal, params)
 
     async def reconcile(self, idempotency_key):
         self.reconciled.append(idempotency_key)
-        row = await self._actions.get(idempotency_key)
-        ref = await self._forge.get_ref_sha(None, row.params["branch"])
-        status = "executed" if ref else "failed"
-        outcome = self._outcome(idempotency_key, row.action_type, status, ref)
-        await self._actions.mark_outcome(idempotency_key, outcome)
-        return outcome
+        return await super().reconcile(idempotency_key)
 
 
 class Hooked:
@@ -95,7 +69,11 @@ def boot(tmp_path, monkeypatch):
     monkeypatch.setattr(wiring, "STAGES", stages)
     monkeypatch.setattr(wiring, "ActionGateway", RowGateway)
     monkeypatch.setattr(RowGateway, "reconciled", [])
-    env = {"GITHUB_WEBHOOK_SECRET": SECRET, "CPA_DB_PATH": str(tmp_path / "recovery.db")}
+    env = {
+        "GITHUB_WEBHOOK_SECRET": SECRET,
+        "CPA_DB_PATH": str(tmp_path / "recovery.db"),
+        "CPA_ACTION_GRACE_MS": "0",
+    }
     for name, value in env.items():
         monkeypatch.setenv(name, value)
 
@@ -159,9 +137,10 @@ async def test_restart_resumes_from_checkpoint(boot):
     rows = await second.db.read(lambda c: c.execute(query, (job_id,)).fetchall())
     assert sorted(row["stage"] for row in rows) == sorted(STAGE_STATES)
     assert await second.jobs.stage_output(job_id, "CLASSIFYING", ClassifyStageOutput)
-    started = [e.payload["stage"] for e in second.audit.events if e.type == "run.stage_started"]
+    events = second.audit.events  # persisted, so it also holds the first process's events
+    after = events[next(i for i, e in enumerate(events) if e.type == "run.recovered") :]
+    started = [e.payload["stage"] for e in after if e.type == "run.stage_started"]
     assert started[0] == "VERIFYING"
-    assert next(e.type for e in second.audit.events) == "run.recovered"
 
 
 async def test_graceful_shutdown_leaves_job_in_stage(boot, monkeypatch):
@@ -217,10 +196,18 @@ async def test_restart_reconciles_attempted_branch(boot):
     plan = await first.jobs.stage_output(job_id, "PLANNING", PlanOutput)
     branch = plan.proposals[0]
     await first.actions.mark_attempted(
-        branch.idempotency_key, job_id=job_id, action_type=branch.action_type, params=branch.params
+        branch.idempotency_key,
+        job_id=job_id,
+        action_type=branch.action_type,
+        params=branch.params | expected_content(branch.action_type, branch.params),
     )
     await first.actions.mark_sent(branch.idempotency_key)
-    first.forge.refs[BRANCH] = "f" * 40  # the effect happened before the crash
+    files = json.loads(branch.params["files"])
+    await first.forge.create_repair_branch(None, BRANCH, HEAD_SHA, files, "crash")
+    first.forge.writes.clear()
+    sha = first.forge.refs[BRANCH]
+    first.forge.files |= {(sha, path): text for path, text in files.items()}
+    first.forge.files |= {(HEAD_SHA, path): text for path, text in files.items()}
     boot.restart(first)
 
     second = boot(first.forge)

@@ -32,7 +32,7 @@ from contextproof_agent.domain.models import (
 )
 from contextproof_agent.model.ledger import DATE_CHARS, DAY_SPEND, RUN_SPEND
 from contextproof_agent.pipeline import classify
-from contextproof_agent.pipeline.report import STATUS_CONTEXTS, STATUS_KEY_CHARS
+from contextproof_agent.pipeline.report import CONTENT_KEY_CHARS, STATUS_CONTEXTS
 from contextproof_agent.pipeline.verify import FLAGGED_LABELS
 from contextproof_agent.runtime.retry import RetryPolicy, degraded_reason, failure_reason
 from contextproof_agent.runtime.stages import RunContext, Stage
@@ -86,7 +86,7 @@ def _event(job: Job, stage: str, reason: str | None = None) -> dict:
 def _status_proposal(job: Job, context: str, state: str, description: str) -> ActionProposal:
     """A status the worker writes itself, keyed as a mutable action (LLD section 8)."""
     sha = job.trigger.head_sha
-    content = idempotency_key(state, description)[:STATUS_KEY_CHARS]
+    content = idempotency_key(state, description)[:CONTENT_KEY_CHARS]
     key = idempotency_key(
         job.job_key,
         f"a{job.attempt_no}",

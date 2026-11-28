@@ -52,7 +52,11 @@ class Spy:
 
 
 def env(tmp_path, **extra) -> dict[str, str]:
-    return {"GITHUB_WEBHOOK_SECRET": SECRET, "CPA_DB_PATH": str(tmp_path / "worker.db")} | extra
+    return {
+        "GITHUB_WEBHOOK_SECRET": SECRET,
+        "CPA_DB_PATH": str(tmp_path / "worker.db"),
+        "CPA_ACTION_GRACE_MS": "0",
+    } | extra
 
 
 @pytest.fixture
