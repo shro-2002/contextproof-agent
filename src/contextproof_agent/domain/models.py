@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 
 
 def _reject_option_like(ref: str) -> str:
@@ -207,7 +207,7 @@ class ModelUsage(FrozenModel):
     model: str
     input_tokens: int
     output_tokens: int
-    cost_usd: float
+    cost_usd: float = Field(allow_inf_nan=False)
 
 
 class PolicyRule(FrozenModel):
