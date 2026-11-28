@@ -20,6 +20,7 @@ FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "instructions"
 TIME_LIMIT_S = 10.0
 SIZE_CAP_BYTES = 200 * 1024
 MAX_ENTRY_CHARS = 2000
+MAX_ENTRIES_PER_FILE = 2000
 
 
 def read_fixture(name: str) -> str:
@@ -450,3 +451,17 @@ def test_normalisation_changes_neither_entry_text_nor_id():
     assert entry.normative is True
     assert entry.text == "- Don\u2019t\n  push."
     assert entry.entry_id == entry_id("AGENTS.md", "- Don\u2019t push.")
+
+
+def test_entry_limit_boundary():
+    at_limit = extract_entries("AGENTS.md", "- a\n" * MAX_ENTRIES_PER_FILE)
+    over = extract_entries("AGENTS.md", "- a\n" * (MAX_ENTRIES_PER_FILE + 1))
+    assert (len(at_limit.entries), at_limit.truncated) == (MAX_ENTRIES_PER_FILE, False)
+    assert (len(over.entries), over.truncated) == (MAX_ENTRIES_PER_FILE, True)
+    assert over.entries == at_limit.entries
+
+
+def test_scanning_stops_at_the_entry_limit():
+    text = "- a\n" * MAX_ENTRIES_PER_FILE + "\n" + "x" * (MAX_ENTRY_CHARS + 1)
+    result = extract_entries("AGENTS.md", text)
+    assert (result.truncated, result.too_long) == (True, ())

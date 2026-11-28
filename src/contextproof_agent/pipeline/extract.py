@@ -1,12 +1,13 @@
 """EXTRACTING: entries at the merge base and head, policy marking and the structural guard."""
 
 import asyncio
-import gc
-from collections.abc import Collection, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Collection, Mapping
 
 from contextproof_agent.analysis.instructions import (
+    MAX_ENTRIES_PER_FILE,
+    MAX_ENTRIES_PER_VERSION,
     MAX_INSTRUCTION_FILES,
+    ExtractionResult,
     discover_instruction_files,
     extract_entries,
     is_rejected_instruction_path,
@@ -24,34 +25,30 @@ from contextproof_agent.runtime.stages import RunContext
 
 name = "EXTRACTING"
 POLICY_PATH = ".contextproof/policy.yml"
-UNREACHABLE_THRESHOLD = 2**30
-RELEASE_CHUNK = 10_000
-
-
-@contextmanager
-def _full_collections_deferred() -> Iterator[None]:
-    """A full garbage collection over millions of entries holds the GIL for most of a
-    second, which would stall the kill-switch watcher. Young generations still run.
-    """
-    young, middle, old = gc.get_threshold()
-    # ponytail: process-wide setting, safe while the serial worker runs one stage at a
-    # time; a per-file entry limit in the contract would remove the need for it.
-    gc.set_threshold(young, middle, UNREACHABLE_THRESHOLD)
-    try:
-        yield
-    finally:
-        gc.set_threshold(young, middle, old)
-
-
-def _release(*entry_lists: list[Entry]) -> None:
-    """Free temporary entries in chunks: dropping a million at once holds the GIL."""
-    for entries in entry_lists:
-        while entries:
-            del entries[-RELEASE_CHUNK:]
 
 
 def _is_discovered(path: str) -> bool:
     return bool(discover_instruction_files([path]))
+
+
+def _is_at_file_limit(result: ExtractionResult) -> bool:
+    return result.truncated and len(result.entries) == MAX_ENTRIES_PER_FILE
+
+
+def _read_files(files: Mapping[str, str], paths: list[str]) -> tuple[list[Entry], set[str]]:
+    """Entries of the files in order, until an entry limit stops the version."""
+    entries: list[Entry] = []
+    incomplete: set[str] = set()
+    for index, path in enumerate(paths):
+        result = extract_entries(path, files[path])
+        room = MAX_ENTRIES_PER_VERSION - len(entries)
+        entries.extend(result.entries[:room])
+        if result.truncated or result.too_long:
+            incomplete.add(path)
+        if len(result.entries) > room or _is_at_file_limit(result):
+            incomplete.update(paths[index:])
+            break
+    return entries, incomplete
 
 
 def _read_version(
@@ -64,13 +61,9 @@ def _read_version(
     # A refused instruction path still takes its place in the sorted file limit.
     paths = sorted(readable | set(filter(_is_discovered, unread)))
     incomplete = unread | set(paths[MAX_INSTRUCTION_FILES:])
-    entries: list[Entry] = []
-    for path in [p for p in paths[:MAX_INSTRUCTION_FILES] if p in files]:
-        result = extract_entries(path, files[path])
-        entries.extend(result.entries)
-        if result.truncated or result.too_long:
-            incomplete.add(path)
-    return entries, incomplete
+    within_limit = [p for p in paths[:MAX_INSTRUCTION_FILES] if p in files]
+    entries, unfinished = _read_files(files, within_limit)
+    return entries, incomplete | unfinished
 
 
 def _changed_paths(snapshot: Snapshot) -> set[str]:
@@ -106,10 +99,9 @@ def _extract_output(snapshot: Snapshot) -> ExtractOutput:
         head_texts=snapshot.instruction_files_head,
         incomplete_files=incomplete,
     )
-    # Only the default tip decides whether a rule dangles. It gets its own list, so the
-    # release below never empties an argument another module still holds.
-    dangling = dangling_rules(policy.rules, list(tip_entries), incomplete_files=frozenset(tip_gaps))
-    output = ExtractOutput(
+    # Only the default tip decides whether a rule dangles.
+    dangling = dangling_rules(policy.rules, tip_entries, incomplete_files=frozenset(tip_gaps))
+    return ExtractOutput(
         base_entries=tuple(base),
         head_entries=tuple(head),
         policy=policy,
@@ -119,13 +111,6 @@ def _extract_output(snapshot: Snapshot) -> ExtractOutput:
         incomplete_files=tuple(sorted(incomplete)),
         incomplete_rule_ids=tuple(incomplete_rules(policy.rules, incomplete)),
     )
-    _release(unmarked_base, edited_base, unmarked_head, tip_entries)
-    return output
-
-
-def _extract_in_thread(snapshot: Snapshot) -> ExtractOutput:
-    with _full_collections_deferred():
-        return _extract_output(snapshot)
 
 
 async def _audit(ctx: RunContext, snapshot: Snapshot, output: ExtractOutput) -> None:
@@ -151,7 +136,7 @@ async def _audit(ctx: RunContext, snapshot: Snapshot, output: ExtractOutput) -> 
 
 async def run(ctx: RunContext) -> ExtractOutput:
     snapshot = ctx.output("SNAPSHOTTING", Snapshot)
-    # Off the event loop: files at the caps take seconds of CPU.
-    output = await asyncio.to_thread(_extract_in_thread, snapshot)
+    # Off the event loop, so the kill-switch watcher keeps polling (ASM section 2).
+    output = await asyncio.to_thread(_extract_output, snapshot)
     await _audit(ctx, snapshot, output)
     return output

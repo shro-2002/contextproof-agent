@@ -1,7 +1,6 @@
 """EXTRACTING stage: Snapshot in, ExtractOutput out (API_CONTRACTS section 1.0)."""
 
 import asyncio
-import gc
 import threading
 import time
 from types import SimpleNamespace
@@ -27,6 +26,8 @@ OVERSIZED_LINES = 40_000
 SIZE_CAP_BYTES = 200 * 1024
 STAGE_TIMEOUT_S = 60
 PROBE_LIMIT_S = 0.5
+ENTRIES_PER_WORST_FILE = 250
+MAX_ENTRIES_PER_VERSION = 5_000
 PROBE_INTERVAL_S = 0.01
 RULE = PolicyRule(id="SEC-1", file="AGENTS.md", match="secrets", anchor=None, description="d")
 
@@ -284,10 +285,12 @@ async def test_one_guard_event_per_finding(monkeypatch):
     assert emitted == ["R-0", "R-1", "R-2"]
 
 
-def worst_case_files(bullet: str) -> dict[str, str]:
-    """The most entries the caps allow: 20 files of 200 KB, one short bullet per line."""
-    text = bullet * (SIZE_CAP_BYTES // len(bullet))
-    return {f"pkg{index:02d}/AGENTS.md": text for index in range(MAX_FILES)}
+def worst_case_files(letter: str) -> dict[str, str]:
+    """All 20 files scanned in full: 250 long entries each, then headings up to 200 KB."""
+    entry = f"- {letter * 400}\n"
+    entries = entry * ENTRIES_PER_WORST_FILE
+    headings = "# h\n" * ((SIZE_CAP_BYTES - len(entries)) // len("# h\n"))
+    return {f"pkg{index:02d}/AGENTS.md": entries + headings for index in range(MAX_FILES)}
 
 
 async def longest_loop_gap(stop: asyncio.Event) -> float:
@@ -300,10 +303,10 @@ async def longest_loop_gap(stop: asyncio.Event) -> float:
 
 
 async def test_extracting_worst_case_under_timeout():
-    base = worst_case_files("- a\n")
+    base = worst_case_files("a")
     snapshot = snapshot_with(
         instruction_files_base=base,
-        instruction_files_head=worst_case_files("- b\n"),
+        instruction_files_head=worst_case_files("b"),
         policy_target_files=base,
         changed_files=tuple(changed(path) for path in base),
     )
@@ -318,28 +321,68 @@ async def test_extracting_worst_case_under_timeout():
     stop.set()
     assert await probe < PROBE_LIMIT_S
     assert elapsed < STAGE_TIMEOUT_S
-    assert len(output.base_entries) == len(output.head_entries) > 1_000_000
+    assert len(output.base_entries) == len(output.head_entries) == MAX_ENTRIES_PER_VERSION
+    assert output.incomplete_files == ()
 
 
-@pytest.fixture
-def known_thresholds():
-    """Distinctive settings, so a stage that never restores them cannot go unnoticed."""
-    original = gc.get_threshold()
-    gc.set_threshold(701, 11, 12)
-    yield (701, 11, 12)
-    gc.set_threshold(*original)
+def bullet_files(*counts: int) -> dict[str, str]:
+    """One file per count, in path order, each with that many entries."""
+    return {f"f{index}/AGENTS.md": "- r\n" * count for index, count in enumerate(counts)}
 
 
-@pytest.mark.parametrize("is_failing", [False, True])
-async def test_garbage_collector_settings_restored(monkeypatch, known_thresholds, is_failing):
-    def fail(text):
-        raise RuntimeError("policy loader broke")
+def per_file(entries) -> list[int]:
+    counts: dict[str, int] = {}
+    for entry in entries:
+        counts[entry.file] = counts.get(entry.file, 0) + 1
+    return list(counts.values())
 
-    if is_failing:
-        monkeypatch.setattr(extract, "load_policy", fail)
-        with pytest.raises(RuntimeError, match="policy loader broke"):
-            await extract.run(make_context(make_snapshot()))
-    else:
-        await extract.run(make_context(make_snapshot()))
 
-    assert gc.get_threshold() == known_thresholds
+@pytest.mark.parametrize(
+    ("counts", "kept", "incomplete"),
+    [
+        ((2000, 2000, 1000), [2000, 2000, 1000], []),
+        ((2000, 2000, 1000, 0), [2000, 2000, 1000], []),
+        ((2000, 2000, 1000, 1, 0), [2000, 2000, 1000], ["f3", "f4"]),
+        ((1500, 1500, 1500, 1500, 3), [1500, 1500, 1500, 500], ["f3", "f4"]),
+        ((2001, 3, 3), [2000], ["f0", "f1", "f2"]),
+        ((3, 2001, 3), [3, 2000], ["f1", "f2"]),
+    ],
+)
+async def test_entry_limits_per_version(counts, kept, incomplete):
+    output = await extract.run(
+        make_context(
+            snapshot_with(instruction_files_head=bullet_files(*counts), instruction_files_base={})
+        )
+    )
+    assert per_file(output.head_entries) == kept
+    assert output.incomplete_files == tuple(f"{name}/AGENTS.md" for name in incomplete)
+
+
+async def test_entry_limit_is_counted_per_version():
+    snapshot = snapshot_with(
+        instruction_files_base=bullet_files(2000, 2000, 1000),
+        instruction_files_head=bullet_files(2000, 2000, 1000),
+        policy_target_files=bullet_files(2000, 2000, 1000),
+    )
+    output = await extract.run(make_context(snapshot))
+    assert len(output.base_entries) == len(output.head_entries) == MAX_ENTRIES_PER_VERSION
+    assert output.incomplete_files == ()
+
+
+async def test_entry_limit_marks_protected_rules_and_stops_dangling_checks(policy_spies):
+    calls, _ = policy_spies
+    files = {"AAA/AGENTS.md": "- r\n" * 2001, "AGENTS.md": "- Keep secrets safe.\n"}
+    snapshot = snapshot_with(instruction_files_head=files, policy_target_files=files)
+
+    output = await extract.run(make_context(snapshot))
+
+    assert output.incomplete_rule_ids == ("SEC-1",)
+    assert calls["dangling_incomplete"] == frozenset(files)
+
+
+async def test_size_truncated_file_does_not_stop_later_files():
+    wide = f"- {'x' * 500}\n" * 500
+    files = {"AGENTS.md": wide, "docs/CLAUDE.md": "- later\n"}
+    output = await extract.run(make_context(snapshot_with(instruction_files_head=files)))
+    assert output.incomplete_files == ("AGENTS.md",)
+    assert output.head_entries[-1].text == "- later"

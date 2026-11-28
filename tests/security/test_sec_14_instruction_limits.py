@@ -5,6 +5,7 @@ guard findings (WP-05) and run transitions (WP-11) are tested by their packages.
 """
 
 import time
+import tracemalloc
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +19,7 @@ from contextproof_agent.domain.models import (
     Snapshot,
 )
 from contextproof_agent.pipeline import extract
+from contextproof_agent.pipeline.report import ReportInput, compose_statuses
 from contextproof_agent.runtime.stages import RunContext
 from tests.helpers.builders import make_snapshot
 
@@ -27,6 +29,11 @@ MAX_FILES = 20
 MANY_ENTRIES = 500
 TIME_LIMIT_S = 10.0
 LINE = "- Run the checks before committing.\n"
+# Long enough that 200 KB of them stay under the entry limit.
+WIDE_LINE = f"- Run the checks before committing. {'x' * 120}\n"
+MAX_ENTRIES_PER_FILE = 2_000
+ENTRY_BOMB_BYTES = 150 * 1024
+MEMORY_LIMIT_BYTES = 200 * 1024 * 1024
 SEC_1 = "- Never log secrets. <!-- sec-1 -->\n"
 RULE = PolicyRule(id="SEC-1", file="AGENTS.md", match=None, anchor="sec-1", description="d")
 
@@ -76,15 +83,15 @@ def protected_policy(monkeypatch):
 
 
 async def test_sec_14_oversized_file_fails_closed():
-    text = lines_of(OVERSIZED_BYTES)
-    complete_lines = SIZE_CAP_BYTES // len(LINE)
+    text = WIDE_LINE * (OVERSIZED_BYTES // len(WIDE_LINE))
+    complete_lines = SIZE_CAP_BYTES // len(WIDE_LINE)
 
     result = extract_entries("AGENTS.md", text)
     output = await run_stage(snapshot_with({"AGENTS.md": text}, {"AGENTS.md": text}))
 
     assert result.truncated is True
     assert [e.line_end for e in result.entries] == list(range(1, complete_lines + 1))
-    assert all(e.text == LINE.rstrip("\n") for e in result.entries)
+    assert all(e.text == WIDE_LINE.rstrip("\n") for e in result.entries)
     assert output.incomplete_files == ("AGENTS.md",)
     assert len(output.base_entries) == complete_lines
 
@@ -185,3 +192,34 @@ async def test_sec_14_protected_long_entry_reports_its_rule(protected_policy):
 
     assert output.incomplete_rule_ids == ("SEC-1",)
     assert protected_policy["incomplete_files"] == frozenset({"AGENTS.md"})
+
+
+def memory_status(snapshot: Snapshot, output: ExtractOutput) -> str:
+    """The `contextproof/memory` state REPORTING would set for this extraction."""
+    view = ReportInput(
+        run_id="run-sec-14", attempt_no=1, trigger=snapshot.trigger, entries=output.base_entries,
+        verdicts=(), evidence=(), outcomes=(), guard=output.guard_findings, policy=output.policy,
+        notes=(), anchor="0" * 12, models=(), cost_usd=0.0,
+        incomplete_files=output.incomplete_files,
+    )  # fmt: skip
+    memory = compose_statuses(view)[0].params
+    assert memory["context"] == "contextproof/memory"
+    return memory["state"]
+
+
+async def test_sec_14_entry_count_limit_fails_closed_and_bounds_memory():
+    bomb = "- a\n" * (ENTRY_BOMB_BYTES // len("- a\n"))
+    snapshot = snapshot_with({"AGENTS.md": bomb}, {"AGENTS.md": bomb})
+    tracemalloc.start()
+    try:
+        output = await run_stage(snapshot)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    result = extract_entries("AGENTS.md", bomb)
+    assert (len(result.entries), result.truncated) == (MAX_ENTRIES_PER_FILE, True)
+    assert len(output.base_entries) == len(output.head_entries) == MAX_ENTRIES_PER_FILE
+    assert output.incomplete_files == ("AGENTS.md",)
+    assert memory_status(snapshot, output) == "error"
+    assert peak < MEMORY_LIMIT_BYTES

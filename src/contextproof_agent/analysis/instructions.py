@@ -19,6 +19,8 @@ SKIPPED_DIRECTORIES = frozenset({"node_modules", "vendor", ".git", "third_party"
 MAX_INSTRUCTION_FILES = 20
 MAX_FILE_BYTES = 200 * 1024
 MAX_ENTRY_CHARS = 2_000
+MAX_ENTRIES_PER_FILE = 2_000
+MAX_ENTRIES_PER_VERSION = 5_000  # applied by the EXTRACTING stage
 ENTRY_ID_CHARS = 12
 BYTE_ORDER_MARK = chr(0xFEFF)
 PARAGRAPH_INDENT = -1  # every non-blank line is "deeper" than a paragraph's first line
@@ -44,7 +46,7 @@ EntryKind = Literal["bullet", "paragraph", "code_block"]
 
 class ExtractionResult(FrozenModel):
     entries: tuple[Entry, ...]
-    truncated: bool
+    truncated: bool  # not read in full: size cap or entry limit
     too_long: tuple[str, ...]  # "path:first-last" of blocks over MAX_ENTRY_CHARS
 
 
@@ -211,7 +213,11 @@ def extract_entries(path: str, text: str) -> ExtractionResult:
     ids = _EntryIds(path)
     entries: list[Entry] = []
     too_long: list[str] = []
+    is_capped = False
     for block in _scan(shapes):
+        if len(entries) == MAX_ENTRIES_PER_FILE:
+            is_capped = True  # no further lines are read (LLD section 2.2)
+            break
         if truncated and _reaches_cut(shapes, block):
             continue
         body = "\n".join(lines[block.start : block.end])
@@ -219,7 +225,9 @@ def extract_entries(path: str, text: str) -> ExtractionResult:
             too_long.append(f"{path}:{block.start + 1}-{block.end}")
         else:
             entries.append(_entry(path, body, block, ids.issue(body)))
-    return ExtractionResult(entries=tuple(entries), truncated=truncated, too_long=tuple(too_long))
+    return ExtractionResult(
+        entries=tuple(entries), truncated=truncated or is_capped, too_long=tuple(too_long)
+    )
 
 
 def mark_edited_in_pr(
