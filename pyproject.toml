@@ -4,8 +4,16 @@ version = "0.1.0"
 description = "Continuous integration for AI coding-agent memory files (AGENTS.md, CLAUDE.md)."
 requires-python = ">=3.12"
 license = { text = "MIT" }
-# Exact pins are set by story CPA-001 with `uv add`; versions are resolved and locked then.
-dependencies = []
+# Exact pins (ADR-016). anthropic stays on 0.x: later majors depend on httpx2, which
+# cannot receive the httpx.AsyncClient that MPI 5.1 requires from security/egress.py.
+dependencies = [
+    "anthropic==0.125.0",
+    "fastapi==0.165.0",
+    "httpx==0.29.0",
+    "pydantic==2.14.4",
+    "pyyaml==6.0.4",
+    "uvicorn==0.54.0",
+]
 
 [project.scripts]
 contextproof = "contextproof_agent.cli:main"
@@ -20,6 +28,21 @@ packages = ["src/contextproof_agent"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+# Trap Pack files are never linted or read (ADR-015). Markdown is excluded so that
+# `ruff format` never rewrites the normative contract documents.
+extend-exclude = ["tests/trap-pack", "*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+addopts = "--import-mode=importlib"
+norecursedirs = ["trap-pack"]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "ruff==0.17.6",
+]

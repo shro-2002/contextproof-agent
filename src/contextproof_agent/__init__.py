@@ -1,1 +1,3 @@
-"""ContextProof Agent. Implementation begins after architecture review (see docs/HANDOFF_SONNET.md)."""
+"""ContextProof Agent: continuous integration for AI coding-agent instruction files."""
+
+__version__ = "0.1.0"
