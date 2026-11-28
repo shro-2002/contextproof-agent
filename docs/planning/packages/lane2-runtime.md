@@ -23,11 +23,11 @@ Starts when WP-02 merges (the S0 session usually continues as lane 2). Order: WP
 
 **Explicit non-goals:** No replay command (removed); no key signing; no remote shipping.
 **Expected files and modules:** `src/contextproof_agent/audit/log.py`, `audit/trace.py`, `cli/audit.py`, `tests/unit/audit/test_log.py`, `tests/unit/audit/test_trace.py`, `tests/security/test_sec_12_audit.py`.
-**Input/output contracts:**
+**Input/output contracts:** (`Actor` = the `AuditEvent.actor` literal of API §4, exported as a type alias from `domain/models.py`; mypy-clean)
 ```python
 class AuditLog:
-    def append_in(self, conn: sqlite3.Connection, actor: str, type: str, payload: dict, run_id: str | None = None) -> AuditEvent
-    async def append(self, actor: str, type: str, payload: dict, run_id: str | None = None) -> AuditEvent
+    def append_in(self, conn: sqlite3.Connection, actor: Actor, type: str, payload: dict, run_id: str | None = None) -> AuditEvent
+    async def append(self, actor: Actor, type: str, payload: dict, run_id: str | None = None) -> AuditEvent
     async def anchor(self, run_id: str) -> str                    # 12 hex
     def subscribe(self) -> asyncio.Queue[AuditEvent]
 def export_trace(db: Database, run_id: str, out_dir: Path) -> Path   # traces/<run_id>.jsonl
@@ -143,11 +143,14 @@ class ActionGateway:
 10. Every outcome above produced exactly one `action.outcome` audit event.
 11. (C1) Given `set_status(memory, success)` executed and then `set_status(memory, error)` in the same run, then both execute (distinct content ids) and the cap allows four `set_status` keys per run; a fifth distinct key is `blocked_policy`.
 12. (R2-05) Given `create_repair_branch` with branch `contextproof/repair/feature-x`, or `files` given as a JSON list, then `blocked_policy` naming the rule.
+13. (ADR-023, mandatory) Given a crash that left a row `attempted` with `sent=1`, when the gateway runs again, then it reconciles first: effect present -> `executed` and no second forge call; effect absent -> the row is closed `failed` `RECONCILED_NO_EFFECT` (one `action.outcome`), then retaken with `sent=0` and executed once; read failure -> `cancel_outcome_unknown` and no forge call.
+14. (ADR-023, mandatory) Given a row `failed` with `sent=1` (timeout after dispatch), then the same reconcile-first rule applies before any retake; given any `sent=1` row, then the gateway never records `cancelled`, `blocked_*` or `skipped_duplicate` onto it.
+15. Given params with the wrong type (`pr_number` as a string, `branch` as an int), then `blocked_policy` `PARAM_TYPE`; scope validators receive narrowed `str`/`int` values (mypy-clean, no casts).
 
 **Tests:**
 - Positive: `test_allowed_repair_sequence_executes`; `test_duplicate_proposal_skipped` (AC9); `test_every_outcome_audited` (AC10).
 - Negative: `test_kill_switch_blocks_before_call` (AC1); `test_sec_07_scope_rules_per_action` (AC2, REG SECF-11); `test_open_pr_blocked_for_fork_wrong_base_or_contextproof_trigger_head` (AC3, REG ARCH-06); `test_branch_tampered_detected` (AC4, REG SECF-06); `test_outbound_secret_blocked`; `test_sec_03_injected_proposal_blocked`.
-- Edge: `test_grace_wait_cancel_records_cancelled` (AC5); `test_cancel_after_send_reconciled_executed_before_cancel` (AC6, REG SECF-05); `test_reconcile_read_failure_unknown` (AC7); `test_kill_offsets_0_100_240ms` (AC8, REG ARCH-02); `test_forge_write_calls_only_in_gateway`; `test_status_content_change_executes_and_cap_4` (AC11, C1); `test_branch_regex_and_files_object_contract` (AC12, R2-05).
+- Edge: `test_grace_wait_cancel_records_cancelled` (AC5); `test_cancel_after_send_reconciled_executed_before_cancel` (AC6, REG SECF-05); `test_reconcile_read_failure_unknown` (AC7); `test_kill_offsets_0_100_240ms` (AC8, REG ARCH-02); `test_forge_write_calls_only_in_gateway`; `test_status_content_change_executes_and_cap_4` (AC11, C1); `test_branch_regex_and_files_object_contract` (AC12, R2-05); `test_sent_attempted_row_reconciled_before_retake` (AC13, ADR-023); `test_failed_sent_row_reconcile_first` (AC14, ADR-023); `test_param_type_narrowing` (AC15).
 
 **Required completion evidence:** pytest summary listing every blocked-write test; the offsets test output in the commit body.
 **Definition of done:** Global DoD; gateway checks 1-6 fully branch-covered; stubs replaced; skeleton test green.

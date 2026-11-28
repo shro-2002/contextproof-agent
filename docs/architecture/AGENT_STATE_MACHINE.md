@@ -126,7 +126,7 @@ On `FAILED`, the worker makes a best-effort `set_status(error)` on both contexts
 - One worker coroutine processes one job at a time (serial; ADR-014). There are no leases or heartbeats: the process is the only worker.
 - Pick: the oldest job (`created_at`) whose state is `QUEUED`, or `RETRY_WAIT` with `next_attempt_at <= now`.
 - On startup: every non-terminal job is runnable from its last completed stage checkpoint (`stage_results`); a job found in a Stage state re-enters that stage. Startup re-reads the kill switch; if engaged, the worker does not pick jobs.
-- Partial ACTING or REPORTING recovery: actions with status `executed` or `executed_before_cancel` are skipped via idempotency key. An action row in `attempted`, `cancel_requested` or `cancel_outcome_unknown` is reconciled (read-only) before anything is re-executed:
+- Partial ACTING or REPORTING recovery: actions with status `executed` or `executed_before_cancel` are skipped via idempotency key. An action row in `attempted`, `cancel_requested` or `cancel_outcome_unknown`, **or any row with `sent=1` that is not executed (including `failed` after a timeout following dispatch)**, is reconciled (read-only) before anything is re-executed (ADR-023). "Re-execute" below means: close the old dispatch as `failed` with detail `RECONCILED_NO_EFFECT` (one `action.outcome`), then retake the row with `sent=0`. A read failure records `cancel_outcome_unknown` and does not re-execute:
 
 | Action | Reconciliation read | Effect present -> | Effect absent -> |
 |---|---|---|---|
