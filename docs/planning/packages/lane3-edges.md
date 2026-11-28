@@ -96,7 +96,7 @@ def make_forge(settings: Settings, **deps) -> ForgePort       # forge/factory.py
 8. Given a ref argument `--upload-pack=x`, then it is rejected before git runs.
 
 **Tests:**
-- Positive: `test_snapshot_reads_base_side_at_merge_base` (AC1, REG ARCH-05); `test_create_repair_branch_plumbing_single_commit` (AC4); `test_cli_open_pr_enqueues_job` (AC7); `test_find_open_prs_by_head_prefix`.
+- Positive: `test_snapshot_reads_base_side_at_merge_base` (AC1, REG ARCH-05); `test_create_repair_branch_plumbing_single_commit` (AC4); `test_cli_open_pr_enqueues_job` (AC7); `test_find_open_prs_by_head_prefix` (same-repo heads matching the full repair regex only; ruling 2026-11-29).
 - Negative: `test_sec_18_symlink_and_submodule_not_discovered` (AC2, REG SECF-02); `test_option_like_ref_rejected` (AC8); `test_create_repair_branch_cas_fails_if_exists`.
 - Edge: `test_policy_from_default_branch_for_non_default_base` (AC3, REG SECF-04); `test_hostile_global_gitconfig_and_repo_hook_ignored` (AC5, REG ARCH-08, SECF-09); `test_kill_latency_with_slow_git_wrapper` (AC6, REG ARCH-09); `test_diff_excerpt_ordering_and_truncation`; `test_changeset_too_large_flag`.
 
@@ -334,6 +334,7 @@ async def run(ctx: RunContext) -> ClassifyStageOutput
 5. Given an existing marked comment, then `upsert_comment` sends PATCH; otherwise POST.
 6. Given a 403 with `x-ratelimit-remaining: 0`, then `ForgeRetryableError` with `retry_after_s` from the reset header.
 7. Given the adapter class, then no method or request path for merge, delete, close or force exists.
+8. (ruling 2026-11-29, before WP-10 integration) Given open PRs whose heads are a fork's `contextproof/repair/pr-7-1234567` and the same repo's `contextproof/repair/pr-7-x`, then `find_open_prs_by_head_prefix` returns neither (`test_github_repair_pr_lookup_same_repo_regex_only`).
 
 **Tests:**
 - Positive: `test_github_merge_base_from_compare` (AC1, REG ARCH-05); `test_create_repair_branch_single_ref_post` (AC4, REG SECF-06); `test_upsert_comment_patch_vs_post` (AC5); `test_required_headers`.
