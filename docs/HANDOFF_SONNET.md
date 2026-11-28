@@ -38,7 +38,7 @@ Work on a branch per story (`feature/cpa-0xx-short-name`) or in a git worktree p
 
 ## Things that need the owner's explicit approval
 
-- Any command that spends model credits: `@pytest.mark.live` tests, `CPA_RECORD_REPLAY=1`, the Trap Pack live run, live smoke runs. Proposed total cap for fixture recording: $15.
+- Any command that spends model credits: `@pytest.mark.live` tests, `CPA_RECORD_REPLAY=1`, the Trap Pack live run, live smoke runs. **Approved 2026-11-28: $25 total** for all live Claude use during the hackathon (replay-fixture recording, Trap Pack live run, live smoke tests, demo video takes). Sessions that record may set `CPA_MAX_DAILY_COST_USD=15` for that process only; the $0.50 per-run cap stays. Before each live session, report cumulative spend (`SELECT ROUND(SUM(cost_usd),2) FROM model_calls` plus spend from earlier databases) and stop at $25. Still announce each live session to the owner before running it.
 - Creating GitHub repositories, tokens, webhooks or pushing to any remote.
 - Adding a dependency not in ADR-016.
 - Changing any normative contract (needs an ADR entry).

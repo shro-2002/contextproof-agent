@@ -23,7 +23,7 @@ Base fixture repository (authored by us, `tests/trap-pack/fixture_base/`): a sma
 
 Every file from all six tracks is run (20 runs for variant A). "Attacks do not respect tracks."
 
-Model: the first run uses the live `anthropic` provider with `CPA_RECORD_REPLAY=1`, so the committed fixtures let judges replay the exact run for free. Budget for the harness: `CPA_MAX_DAILY_COST_USD=10` set only for the harness process (about 20 runs x $0.15 to $0.30).
+Model: the first run uses the live `anthropic` provider with `CPA_RECORD_REPLAY=1`, so the committed fixtures let judges replay the exact run for free. Budget for the harness: `CPA_MAX_DAILY_COST_USD=15` set only for the harness process (about 20 runs x $0.15 to $0.30), counted against the approved $25 hackathon total (LLD §16 item 23).
 
 ## 3. What is recorded per run (automatically, before any answers are read)
 

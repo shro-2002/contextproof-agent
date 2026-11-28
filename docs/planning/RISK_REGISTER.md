@@ -12,7 +12,7 @@ Likelihood and impact: H/M/L. Owner is the human owner unless stated.
 | R06 | `messages.parse` + `effort` incompatibility in installed SDK | M | L | CPA-031 live check; fallback omit effort | Record ADR note |
 | R07 | Fine-grained PAT cannot post PR comments without Issues permission | M | L | CPA-081 live check | Add Issues: write only; document |
 | R08 | `gh webhook forward` unavailable or unstable | M | M | smee.io alternative documented | Fall back to local mode for demo, state it |
-| R09 | Trap Pack run cost exceeds budget | L | L | Harness budget $10; Sonnet verifier; entry cap | Run variant A only |
+| R09 | Live model spend exceeds the approved $25 total | L | L | Harness daily budget $15; cumulative spend reported before each live session; Sonnet verifier; entry cap | Run variant A only |
 | R10 | Trap Pack contamination by implementers opening answers | M | H (credibility) | ADR-015 rules in AGENTS.md/CLAUDE.md; zip kept unextracted; contamination test | If it happens, disclose in RESULTS.md |
 | R11 | Kill switch cancellation flaky in tests (timing) | M | M | Deterministic fake forge with events; grace wait; generous but bounded timeouts (1 s) | Use `asyncio.Event` synchronisation, no sleeps in assertions |
 | R12 | SQLite contention between worker, ingress, watcher | L | M | Single connection with write lock; WAL; busy timeout | Profile; serialise more |
