@@ -176,13 +176,18 @@ def _entry(path: str, text: str, block: _Block, entry_id: str) -> Entry:
 def _reaches_cut(lines: Sequence[str], block: _Block) -> bool:
     """Whether the size cap may have split this block (LLD section 2.2).
 
-    The last line of a truncated file is incomplete. A blank one hides whether the
-    next line would have continued the bullet or paragraph before it.
+    The last line of a truncated file is incomplete, so it may not settle where the
+    bullet or paragraph before it ends: a blank line says nothing yet, and what looks
+    like a backtick fence becomes inline code if another backtick follows. Every other
+    block start stays one however the line continues.
     """
     last = len(lines) - 1
     if block.is_open_fence or block.end > last:
         return True
-    return block.kind != "code_block" and block.end == last and not lines[last].strip()
+    if block.kind == "code_block" or block.end < last:
+        return False
+    cut_line = lines[last].lstrip()
+    return not cut_line or cut_line.startswith("`")
 
 
 def extract_entries(path: str, text: str) -> ExtractionResult:

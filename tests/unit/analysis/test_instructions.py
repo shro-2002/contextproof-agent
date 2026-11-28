@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from contextproof_agent.analysis import instructions
 from contextproof_agent.analysis.instructions import (
     discover_instruction_files,
     extract_entries,
@@ -282,6 +283,9 @@ def test_size_cap_counts_bytes_and_splits_no_character(bytes_left):
         ("```\ndone\n```", " not a closing line\n", []),
         ("- done\n```\nopen\n\n", "```\n", ["- done"]),
         ("- done\n```\nopen\n", "```\n", ["- done"]),
+        # A cut backtick fence may turn out to be inline code that continues the entry.
+        ("may continue\n```x", "`y\n", []),
+        ("- may continue\n  ```x", "`y\n", []),
     ],
 )
 def test_truncation_discards_only_entries_the_cut_may_have_split(before_cut, after_cut, expected):
@@ -289,6 +293,23 @@ def test_truncation_discards_only_entries_the_cut_may_have_split(before_cut, aft
     result = extract_entries("AGENTS.md", padding + before_cut + after_cut)
     assert result.truncated is True
     assert [e.text for e in result.entries] == expected
+
+
+def test_truncated_entries_always_match_the_full_parse(monkeypatch):
+    """At every cut point, a returned entry is exactly what the whole file would give."""
+    fragments = [
+        "", "  ", "# H", "- item", "  - nested", "    continued", "text", "1. one", "```",
+        "~~~", "```py", "```x`y", "  ```x`y", "- ```", "``` a ` b", "> quote", "#tag",
+    ]  # fmt: skip
+    chooser = random.Random(2026)
+    for _ in range(250):
+        text = chooser.choice(["\n", "\r\n"]).join(chooser.choices(fragments, k=8))
+        monkeypatch.undo()
+        whole = [e.model_dump() for e in extract_entries("AGENTS.md", text).entries]
+        for cut in range(1, len(text)):
+            monkeypatch.setattr(instructions, "MAX_FILE_BYTES", cut)
+            for entry in extract_entries("AGENTS.md", text).entries:
+                assert entry.model_dump() in whole, (text, cut)
 
 
 def test_untruncated_file_keeps_its_last_entry():
