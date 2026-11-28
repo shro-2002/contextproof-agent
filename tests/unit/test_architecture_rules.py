@@ -109,6 +109,17 @@ def test_architecture_rules_pass_on_src():
     assert check_tree(SRC) == []
 
 
+def test_forge_write_calls_only_in_gateway():
+    """Any reference counts, so an aliased method cannot slip past the call rule."""
+    referencing = {
+        path.relative_to(SRC).as_posix()
+        for path in SRC.rglob("*.py")
+        for node in ast.walk(ast.parse(path.read_text(), filename=str(path)))
+        if isinstance(node, ast.Attribute) and node.attr in FORGE_WRITES
+    }
+    assert referencing == {GATEWAY_MODULE}
+
+
 def test_arch_checker_detects_fixture_violations(tmp_path):
     (tmp_path / "pipeline").mkdir()
     (tmp_path / "pipeline" / "bad.py").write_text(
