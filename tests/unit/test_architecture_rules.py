@@ -3,6 +3,8 @@
 import ast
 from pathlib import Path
 
+import pytest
+
 SRC = Path(__file__).resolve().parents[2] / "src" / "contextproof_agent"
 FORGE_WRITES = {"create_repair_branch", "open_pull_request", "upsert_comment", "set_status"}
 # httpx2 is the successor package some SDKs ship; it must not become a side door.
@@ -13,6 +15,8 @@ RESTRICTED_IMPORTS = {
 }
 GIT_MODULE = "gitutil.py"
 GATEWAY_MODULE = "actions/gateway.py"
+# The only caller allowed to skip the kill switch's admission gate (read-only reconciliation).
+RECONCILE_MODULE = "actions/reconcile.py"
 # One place opens databases, so every writable connection gets the same safety pragmas.
 DATABASE_MODULE = "store/db.py"
 SPAWN_CALLS = {"create_subprocess_exec", "create_subprocess_shell", "Popen", "system"}
@@ -60,6 +64,11 @@ def opens_database(node: ast.AST) -> bool:
     return isinstance(owner, ast.Name) and owner.id == "sqlite3"
 
 
+def bypasses_admission(node: ast.AST) -> bool:
+    """Any reference, so that aliasing the method does not slip past the rule."""
+    return isinstance(node, ast.Attribute) and node.attr == "run_reconcile"
+
+
 def call_violations(node: ast.Call, module: str) -> list[str]:
     name = call_name(node)
     found = []
@@ -84,6 +93,8 @@ def check_file(path: Path, root: Path) -> list[str]:
             found.append("database opened outside store/db.py")
         if uses_subprocess_run(node):
             found.append("subprocess.run")
+        if bypasses_admission(node) and module != RECONCILE_MODULE:
+            found.append("run_reconcile used outside actions/reconcile.py")
         if isinstance(node, ast.Call):
             found.extend(call_violations(node, module))
     return [f"{module}: {message}" for message in found]
@@ -129,4 +140,27 @@ def test_arch_checker_allows_owner_modules(tmp_path):
     (tmp_path / "security" / "egress.py").write_text("import httpx\n")
     (tmp_path / "actions").mkdir()
     (tmp_path / "actions" / "gateway.py").write_text("def f(x):\n    x.set_status()\n")
+    assert check_tree(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "    await inflight.run_reconcile(read())\n",
+        "    bypass = ctx.inflight.run_reconcile\n",
+    ],
+)
+def test_arch_checker_rejects_run_reconcile_outside_reconcile(tmp_path, line):
+    (tmp_path / "actions").mkdir()
+    (tmp_path / "actions" / "gateway.py").write_text(f"async def f(inflight, ctx, read):\n{line}")
+    assert check_tree(tmp_path) == [
+        "actions/gateway.py: run_reconcile used outside actions/reconcile.py"
+    ]
+
+
+def test_arch_checker_allows_run_reconcile_in_reconcile(tmp_path):
+    (tmp_path / "actions").mkdir()
+    (tmp_path / "actions" / "reconcile.py").write_text(
+        "async def f(inflight, read):\n    await inflight.run_reconcile(read())\n"
+    )
     assert check_tree(tmp_path) == []

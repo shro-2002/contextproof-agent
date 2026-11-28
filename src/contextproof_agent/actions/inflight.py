@@ -2,6 +2,7 @@
 
 Only the child tasks created here are ever cancelled; the awaiting caller never is.
 No child is admitted while the kill switch is engaged or the process is shutting down.
+The one exception is `run_reconcile`, for read-only reconciliation while halting.
 """
 
 import asyncio
@@ -17,6 +18,7 @@ T = TypeVar("T")
 ChildKind = Literal["forge_write", "model", "git"]
 # Reads the persistent switch: (engaged, generation).
 KillState = Callable[[], Awaitable[tuple[bool, int]]]
+RECONCILE_TIMEOUT_S = 10
 
 
 class PendingCall(FrozenModel):
@@ -34,6 +36,9 @@ class _Child:
 _ENCLOSING: contextvars.ContextVar[_Child | None] = contextvars.ContextVar(
     "inflight_child", default=None
 )
+_RECONCILING: contextvars.ContextVar[object | None] = contextvars.ContextVar(
+    "inflight_reconciling", default=None
+)
 
 
 class InFlightRegistry:
@@ -43,14 +48,17 @@ class InFlightRegistry:
         self._generation = 0  # last generation `cancel_all` handled
         self._closed_generation: int | None = None
         self._shutting_down = False
+        self._reconciliations: set[object] = set()  # live `run_reconcile` calls
 
     async def run(self, kind: ChildKind, coro: Coroutine[Any, Any, T], *, label: str = "") -> T:
         """Await `coro` as a cancellable child task (directly if already inside one).
 
         A refused call closes `coro` unstarted and raises.
         """
-        # A task that outlived its child inherits the variable but is no longer covered.
-        if _ENCLOSING.get() in self._children:
+        # A task that outlived its child or reconciliation inherits the variable
+        # but is no longer covered.
+        reading = kind == "git" and _RECONCILING.get() in self._reconciliations
+        if reading or _ENCLOSING.get() in self._children:
             return await coro
         handled_before = self._generation
         try:
@@ -70,6 +78,25 @@ class InFlightRegistry:
         task = asyncio.create_task(coro, context=context)
         self._children[child] = task
         return await self._join(child, task)
+
+    async def run_reconcile(
+        self, coro: Coroutine[Any, Any, T], *, timeout_s: float = RECONCILE_TIMEOUT_S
+    ) -> T:
+        """Await a read-only reconciliation, even while halting. Only `actions/reconcile.py`.
+
+        No gate check and no registration, so a kill cannot cancel it; `git` reads made
+        inside it pass too. Raises `TimeoutError` after `timeout_s`. Call it outside any
+        child: cancelling an enclosing child still cancels it.
+        """
+        reconciliation = object()
+        token = _RECONCILING.set(reconciliation)
+        self._reconciliations.add(reconciliation)
+        try:
+            async with asyncio.timeout(timeout_s):
+                return await coro
+        finally:
+            self._reconciliations.discard(reconciliation)
+            _RECONCILING.reset(token)
 
     def _refusal(self, kind: ChildKind, handled_before: int) -> ActionCancelled | None:
         """Why a call may not start. A kill outranks shutdown: its run must not resume."""
