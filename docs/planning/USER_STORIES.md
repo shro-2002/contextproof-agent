@@ -10,12 +10,12 @@ Sizes: S 1.5 h, M 3.5 h, L 7 h of Sonnet time including tests.
 |---|---|---|---|---|---|---|
 | WP-01 | Walking skeleton (scaffold, `cli/`, contracts, `run_git`, fakes, stub stages, gate test) | S0 | P0 | M | none | done |
 | WP-02 | Store (DB executor, schema, jobs and attempts, transition table) | S0 | P0 | M | 01 | done |
-| WP-03 | Instruction discovery and entry extraction | 1 Truth | P0 | M | 01 | todo |
+| WP-03 | Instruction discovery and entry extraction | 1 Truth | P0 | M | 01 | done |
 | WP-04 | Claim tokens and deterministic evidence | 1 Truth | P0 | M | 03 | todo |
 | WP-05 | Policy registry (default branch) and structural guard | 1 Truth | P0 | M | 03 | todo |
 | WP-06 | Deterministic repair builder, validator R1-R10, planning | 1 Truth | P0 | L | 04, 05 | todo |
 | WP-07 | Report composer and REPORTING stage | 1 Truth | P0 | M | 01, 13 | todo |
-| WP-08 | Audit log, contiguous export, anchor, verify | 2 Runtime | P0 | M | 02, 13 | todo |
+| WP-08 | Audit log, contiguous export, anchor, verify | 2 Runtime | P0 | M | 02, 13 | done |
 | WP-09 | Kill switch and in-flight child-task registry | 2 Runtime | P0 | M | 02 | done |
 | WP-10 | Action gateway with truthful cancellation and reconciliation | 2 Runtime | P0 | L | 09, 13 | todo |
 | WP-11 | Runtime: transitions, retries, restart, supersession, rerun | 2 Runtime | P0 | L | 02, 09 | todo |
@@ -53,6 +53,9 @@ Recorded by the merging session. All results are from `main` at `ee1511e`, 2026-
 | WP-13 | `7884d29`, `aef3f39`, `f8dab89`, `e09291a`, `ea4e25f` | gates on main: 744 passed, G4 378; last commit's automated review did not run, reviewed by the coordinator |
 | WP-16 | `19f8fa5`, `0f352ac`, `49395fd` | gates on main: 881 passed, G4 400; `wiring.py` conflict with WP-09 resolved at merge; stage-level degrade unverified until WP-18 |
 | WP-15 | `17c20f6`, `1a2e569`, `d7ed5b7` | gates on main: 989 passed, G4 427; AC8 moved to WP-10 AC16 |
+| WP-03 | `86205d5`..`d2ca540` | gates on main: 1162 passed, G4 464; follow-ups cbd99e1 items 4-6 due before V1 |
+| WP-08 | `46d8821`, `e08a5de` | gates on main: 1248 passed, G4 490; `verify --file` cannot see lines cut from either end of a trace |
+| WP-09 follow-up | `fde8693` | `run_reconcile`; gates on main: 1013 passed |
 
 Gates on `main`: ruff clean; 180 tests passed; G4 `tests/security` 35 passed (SEC-12a, SEC-18 hostile configuration); gitleaks and token-pattern scan clean; 37 black-box probes passed; 19 of 19 removed protections caused a test failure; clean clone 180 passed. Advisory mypy: 15 findings, all gateway parameter narrowing (WP-10 AC15).
 
