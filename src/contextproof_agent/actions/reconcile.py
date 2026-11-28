@@ -7,12 +7,17 @@ the kill switch is engaged.
 import hashlib
 import json
 import logging
-from collections.abc import Mapping
-from typing import NamedTuple
+from collections.abc import Coroutine, Mapping
+from typing import Any, NamedTuple
 
 from contextproof_agent.actions.inflight import InFlightRegistry
-from contextproof_agent.domain.errors import BranchTampered
-from contextproof_agent.domain.models import ActionOutcome, ActionStatus, ActionType, RepoRef
+from contextproof_agent.domain.models import (
+    ActionOutcome,
+    ActionProposal,
+    ActionStatus,
+    ActionType,
+    RepoRef,
+)
 from contextproof_agent.forge.base import ForgePort
 from contextproof_agent.store.actions import ActionRow
 
@@ -21,6 +26,10 @@ COMMENT_FOOTER_PREFIX = "Posted by ContextProof Agent (automation)"
 NO_EFFECT = "RECONCILED_NO_EFFECT"
 BRANCH_CONFLICT = "BRANCH_CONFLICT"
 CANCEL_STATES = frozenset({"cancel_requested", "cancel_outcome_unknown"})
+EFFECT_STATUSES = frozenset({"executed", "executed_before_cancel"})
+UNRESOLVED_STATUSES = CANCEL_STATES | {"attempted"}
+# Never counted against an action cap (API_CONTRACTS section 3.1 step 4).
+UNCOUNTED_STATUSES = frozenset({"blocked_policy", "blocked_kill_switch", "skipped_duplicate"})
 
 logger = logging.getLogger(__name__)
 
@@ -51,17 +60,33 @@ def expected_content(action_type: ActionType, params: Mapping[str, str | int]) -
     return {}
 
 
+def is_unresolved(row: ActionRow) -> bool:
+    """API 3.1 step 7: reconcile before anything is executed again."""
+    return row.status not in EFFECT_STATUSES and (row.sent or row.status in UNRESOLVED_STATUSES)
+
+
+def is_already_closed(row: ActionRow, outcome: ActionOutcome) -> bool:
+    """The dispatch was closed as having no effect, and its event is already recorded."""
+    return (row.status, row.detail) == ("failed", NO_EFFECT) and outcome.detail == NO_EFFECT
+
+
+def stored_outcome(row: ActionRow) -> ActionOutcome:
+    return ActionOutcome(**row.model_dump(include=set(ActionOutcome.model_fields)))
+
+
 async def _is_planned_commit(forge: ForgePort, repo: RepoRef, row: ActionRow, sha: str) -> bool:
+    """ASM section 6: one parent, exactly the planned files modified, identical content."""
     base_sha = str(row.params["base_sha"])
+    planned = json.loads(str(row.params["file_digests"]))
     parents, _tree = await forge.get_commit(repo, sha)
     if parents != (base_sha,):
         return False
-    # ponytail: ForgePort cannot compute the planned tree sha, so this compares the path list
-    # and the planned files. A commit that also edits another existing file passes; closing
-    # that needs a tree read or build on ForgePort.
-    if set(await forge.list_tree(repo, sha)) != set(await forge.list_tree(repo, base_sha)):
+    changes, truncated = await forge.compare_paths(repo, base_sha, sha)
+    if truncated or {change.path for change in changes} != set(planned):
         return False
-    for path, digest in json.loads(str(row.params["file_digests"])).items():
+    if any(change.status != "modified" for change in changes):
+        return False
+    for path, digest in planned.items():
         content = await forge.read_file(repo, path, sha)
         if content is None or _digest(content) != digest:
             return False
@@ -73,8 +98,6 @@ async def _find_branch(forge: ForgePort, repo: RepoRef, row: ActionRow) -> Found
     sha = await forge.get_ref_sha(repo, branch)
     if sha is None:
         return None
-    if not await _is_planned_commit(forge, repo, row, sha):
-        raise BranchTampered(BRANCH_CONFLICT, branch=branch)
     return Found(sha, f"branch {branch} at {sha}")
 
 
@@ -107,13 +130,28 @@ FINDERS = {
 }
 
 
-def _outcome(
-    row: ActionRow, status: ActionStatus, detail: str, forge_ref: str | None = None
+def outcome_for(
+    subject: ActionRow | ActionProposal,
+    status: ActionStatus,
+    detail: str,
+    forge_ref: str | None = None,
 ) -> ActionOutcome:
-    return ActionOutcome(
-        idempotency_key=row.idempotency_key, action_type=row.action_type,
+    # Unvalidated so that a refused, unknown action type can still be recorded.
+    return ActionOutcome.model_construct(
+        idempotency_key=subject.idempotency_key, action_type=subject.action_type,
         status=status, detail=detail, forge_ref=forge_ref,
     )  # fmt: skip
+
+
+async def _is_verified(
+    inflight: InFlightRegistry, check: Coroutine[Any, Any, bool], key: str
+) -> bool:
+    """Once the ref exists, a read that fails counts against the commit."""
+    try:
+        return await inflight.run_reconcile(check)
+    except Exception:
+        logger.exception("could not verify the repair branch of %s", key)
+        return False
 
 
 async def reconcile_row(
@@ -126,18 +164,20 @@ async def reconcile_row(
 ) -> ActionOutcome:
     """What the forge says happened to this row's write. Records nothing."""
     if not row.sent and not row.params:  # a refusal that was never finished: nothing to find
-        return _outcome(row, if_absent, NO_EFFECT)
+        return outcome_for(row, if_absent, NO_EFFECT)
     try:
         found = await inflight.run_reconcile(FINDERS[row.action_type](forge, repo, row))
-    except BranchTampered:
-        return _outcome(row, "failed", BRANCH_CONFLICT)
     except Exception as err:  # any failed read leaves the effect unknown
         logger.exception("reconciliation read for %s failed", row.idempotency_key)
         detail = f"RECONCILE_READ_FAILED: {type(err).__name__}"
-        return _outcome(row, "cancel_outcome_unknown", detail)
+        return outcome_for(row, "cancel_outcome_unknown", detail)
     if found is None:
-        return _outcome(row, if_absent, NO_EFFECT)
+        return outcome_for(row, if_absent, NO_EFFECT)
+    if row.action_type == ActionType.CREATE_REPAIR_BRANCH:
+        check = _is_planned_commit(forge, repo, row, str(found.forge_ref))
+        if not await _is_verified(inflight, check, row.idempotency_key):
+            return outcome_for(row, "failed", BRANCH_CONFLICT)
     status: ActionStatus = "executed"
     if row.status in CANCEL_STATES:
         status = "executed_before_cancel"
-    return _outcome(row, status, f"found {found.description}", found.forge_ref)
+    return outcome_for(row, status, f"found {found.description}", found.forge_ref)
