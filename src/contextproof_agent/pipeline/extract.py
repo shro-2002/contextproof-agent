@@ -7,6 +7,7 @@ from contextproof_agent.analysis.instructions import (
     MAX_INSTRUCTION_FILES,
     discover_instruction_files,
     extract_entries,
+    is_rejected_instruction_path,
     mark_edited_in_pr,
 )
 from contextproof_agent.domain.models import Entry, ExtractOutput, Snapshot
@@ -31,15 +32,17 @@ def _read_version(
     files: Mapping[str, str], refused: Collection[str]
 ) -> tuple[list[Entry], set[str]]:
     """Entries of one version, and the paths not read in full there (LLD section 2.2)."""
-    unread = set(refused) - files.keys()
+    rejected = set(filter(is_rejected_instruction_path, files))
+    readable = files.keys() - rejected
+    unread = (set(refused) - files.keys()) | rejected
     # A refused instruction path still takes its place in the sorted file limit.
-    paths = sorted(files.keys() | set(filter(_is_discovered, unread)))
+    paths = sorted(readable | set(filter(_is_discovered, unread)))
     incomplete = unread | set(paths[MAX_INSTRUCTION_FILES:])
     entries: list[Entry] = []
     for path in [p for p in paths[:MAX_INSTRUCTION_FILES] if p in files]:
         result = extract_entries(path, files[path])
         entries.extend(result.entries)
-        if result.truncated:
+        if result.truncated or result.too_long:
             incomplete.add(path)
     return entries, incomplete
 
@@ -63,7 +66,9 @@ def _extract_output(snapshot: Snapshot) -> ExtractOutput:
     unmarked_base, base_gaps = _read_version(snapshot.instruction_files_base, refused)
     unmarked_head, head_gaps = _read_version(snapshot.instruction_files_head, refused)
     tip_entries, tip_gaps = _read_version(snapshot.policy_target_files, refused)
-    incomplete = frozenset(base_gaps | head_gaps | tip_gaps)
+    # A forge may leave a refused path out of the file maps; a changed one is still listed.
+    rejected_changes = set(filter(is_rejected_instruction_path, changed))
+    incomplete = frozenset(base_gaps | head_gaps | tip_gaps | rejected_changes)
     edited_base = mark_edited_in_pr(unmarked_base, unmarked_head, changed)
     base = mark_entries(edited_base, policy.rules)
     head = mark_entries(unmarked_head, policy.rules)

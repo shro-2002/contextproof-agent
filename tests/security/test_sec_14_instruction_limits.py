@@ -150,6 +150,7 @@ async def test_sec_14_long_entry_never_valid():
     output = await run_stage(snapshot_with({"AGENTS.md": text}, {"AGENTS.md": text}))
 
     assert result.too_long == ("AGENTS.md:1-1",)
+    assert output.incomplete_files == ("AGENTS.md",)
     # Absent from every entry list, so no later stage can classify or repair it.
     for entries in (result.entries, output.base_entries, output.head_entries):
         assert [e.text for e in entries] == ["- Short."]
@@ -164,3 +165,23 @@ async def test_sec_14_large_input_bounded_time(text):
     started = time.monotonic()
     await run_stage(snapshot_with({"AGENTS.md": text}, {"AGENTS.md": text}))
     assert time.monotonic() - started < TIME_LIMIT_S
+
+
+@pytest.mark.parametrize("long_version", ["base", "head", "policy_target"])
+async def test_sec_14_long_entry_in_any_version_marks_the_file(long_version):
+    files = {name: {"AGENTS.md": LINE} for name in ("base", "head", "policy_target")}
+    files[long_version] = {"AGENTS.md": LINE + "\n" + "x" * 2001}
+    snapshot = snapshot_with(
+        files["base"], files["head"], policy_target_files=files["policy_target"]
+    )
+    assert (await run_stage(snapshot)).incomplete_files == ("AGENTS.md",)
+
+
+async def test_sec_14_protected_long_entry_reports_its_rule(protected_policy):
+    long_rule = SEC_1.rstrip("\n") + " reason" * 300
+    files = {"AGENTS.md": long_rule}
+
+    output = await run_stage(snapshot_with(files, files))
+
+    assert output.incomplete_rule_ids == ("SEC-1",)
+    assert protected_policy["incomplete_files"] == frozenset({"AGENTS.md"})

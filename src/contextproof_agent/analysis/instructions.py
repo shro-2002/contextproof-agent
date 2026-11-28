@@ -14,6 +14,7 @@ from contextproof_agent.domain.models import Entry, FrozenModel
 
 INSTRUCTION_BASENAMES = frozenset({"AGENTS.md", "CLAUDE.md"})
 COPILOT_INSTRUCTIONS_PATH = ".github/copilot-instructions.md"
+INSTRUCTION_FILE_NAMES = INSTRUCTION_BASENAMES | {"copilot-instructions.md"}
 SKIPPED_DIRECTORIES = frozenset({"node_modules", "vendor", ".git", "third_party"})
 MAX_INSTRUCTION_FILES = 20
 MAX_FILE_BYTES = 200 * 1024
@@ -89,6 +90,14 @@ def _is_instruction_file(path: str) -> bool:
     if not _is_safe_path(path) or SKIPPED_DIRECTORIES.intersection(directories):
         return False
     return name in INSTRUCTION_BASENAMES or path == COPILOT_INSTRUCTIONS_PATH
+
+
+def is_rejected_instruction_path(path: str) -> bool:
+    """An instruction file name on a path T18 refuses: reported as incomplete, never read."""
+    *directories, name = path.split("/")
+    if _is_safe_path(path) or SKIPPED_DIRECTORIES.intersection(directories):
+        return False
+    return name in INSTRUCTION_FILE_NAMES
 
 
 def discover_instruction_files(paths: Sequence[str]) -> list[str]:
