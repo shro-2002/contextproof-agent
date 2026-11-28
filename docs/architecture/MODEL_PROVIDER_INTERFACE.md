@@ -23,8 +23,10 @@ The verifier is a quality control against random classifier error. It is **not**
 
 Wire models (what the model must return) carry **no** length or numeric range constraints: structured outputs do not enforce them during generation, so a constraint would turn an ordinary answer into a client-side validation error. The pipeline truncates and clamps after parsing (§7).
 
+`ModelUsage` is defined in `domain/models.py` (API_CONTRACTS §1.0) and re-exported here, so `domain` never imports `model`.
+
 ```python
-class ModelUsage(BaseModel):
+class ModelUsage(BaseModel):      # lives in domain/models.py; re-exported by model/provider.py
     provider: str
     model: str               # the model that actually answered (fallbacks included)
     input_tokens: int
@@ -152,10 +154,11 @@ Unknown model id: cost computed as 0.0 **and** a `model.price_unknown` audit eve
 - Client: `anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key, max_retries=0, timeout=timeout_s, http_client=egress.sdk_http_client())`. The `httpx.AsyncClient` comes from the egress module, whose transport enforces the host allowlist, so model traffic passes the same egress control as forge traffic (`test_sdk_client_uses_egress_transport`). Retries are owned by our RetryPolicy so every attempt is audited.
 - `ANTHROPIC_BASE_URL` is ignored unless its host is in the egress allowlist; otherwise startup fails with exit 78.
 - Call: `client.messages.parse(model=model, max_tokens=16000, system=SYSTEM_PROMPT, messages=[{"role": "user", "content": envelope}], output_format=ClassifyOutput)` (or `VerifyOutput`); read `response.parsed_output`. `parse(output_format=...)` is the helper's parameter; a plain `messages.create` would use `output_config.format` instead. Do not send `thinking` with `disabled` or `budget_tokens`. Whether an `effort` setting is accepted alongside `output_format` is confirmed with one live call in WP-17; if not, omit it and record an ADR note.
-- Batching: one request per batch of at most 12 entries (classify) or 12 items (verify). On `stop_reason == "max_tokens"` the adapter raises `ModelOutputTruncated`; the stage re-sends the batch as two halves (never the identical request). A single-entry batch that still truncates yields `INSUFFICIENT_EVIDENCE` (`SCHEMA_INVALID`) for that entry.
-- Refusals (`stop_reason == "refusal"`):
-  - Sonnet role: server-side fallback enabled, `fallbacks: "default"` with beta `server-side-fallback-2026-07-01`; the answering model from the response is recorded in `ModelUsage.model` and the `model.response` event. WP-17 confirms parameter placement in the installed SDK with one live call.
-  - Haiku role (no server-side fallback): retry once with the classifier model; record it, and report the verifier as not independent for that run.
+- Batching: one request per batch of at most 12 entries (classify) or 12 items (verify). On `stop_reason == "max_tokens"` the adapter raises `ModelOutputTruncated`; the stage re-sends the batch as two halves (never the identical request). A single-entry batch that still truncates yields `INSUFFICIENT_EVIDENCE` (`SCHEMA_INVALID`) for that entry. In record mode a truncated call writes a **marker fixture** `{"request": ..., "outcome": "truncated", ...}` under that request's hash, so replay raises `ModelOutputTruncated` for the full batch and follows the same halving (R2-07).
+- Refusals (`stop_reason == "refusal"`), decided by **capability**, not by role or model name (R2-07):
+  - If the role's configured model supports server-side fallback (`SERVER_FALLBACK_MODELS` in `model/registry.py`; WP-17 confirms membership and parameter placement with one live call): `fallbacks: "default"` with beta `server-side-fallback-2026-07-01`; the answering model is recorded in `ModelUsage.model` and the `model.response` event.
+  - Otherwise: retry once with **the other role's model**. If both roles use the same model, there is no retry. When the verify role is answered by the classifier's model, the run is reported as "verifier not independent".
+  - Record mode stores a retried or fallback answer under the **original** request hash (computed with the role's configured model), with `recorded_model` = the model that answered, so replay of the same request finds it.
   - A refusal that survives the fallback raises `ModelRefusal(response.stop_details.category if present)`.
 - Map SDK exceptions most-specific first: `RateLimitError`/`InternalServerError`/`APIConnectionError`/`APITimeoutError` -> retryable; `BadRequestError`/`AuthenticationError`/`PermissionDeniedError`/`NotFoundError` -> permanent.
 - Prompt caching: system prompt is static and placed first; `cache_control` only if measured useful (P1).
@@ -168,7 +171,8 @@ Unknown model id: cost computed as 0.0 **and** a `model.price_unknown` audit eve
   The request payload is stored so a judge can see what the model was asked (`test_fixture_contains_request_payload`); it is repository text from the sandbox, already redacted.
 - Missing fixture -> `ReplayMiss`. No fuzzy matching, no defaults.
 - Usage cost 0.0. Replay runs are labelled "replay of <recorded_model>" in the dashboard, the comment footer and the trace (`test_replay_runs_labelled`). The demo video and `traces/live/` come from live runs only.
-- Fixtures are written by `AnthropicProvider` in record mode (`CPA_RECORD_REPLAY=1`) after a successful live call. Recorded fixtures are never edited by hand.
+- A fixture whose `outcome` is `"truncated"` makes replay raise `ModelOutputTruncated` (no output is returned); the stage then requests the halves, which have their own fixtures.
+- Fixtures are written by `AnthropicProvider` in record mode (`CPA_RECORD_REPLAY=1`) after a successful live call, or as a truncation marker (§5.1). Recorded fixtures are never edited by hand.
 - Live spend: **$15 total, approved by the owner on 2026-11-28** (owner task OWN-3) for all live Claude use during the hackathon. Prompt version and evidence format are frozen before the first recording; two recording cycles are budgeted; recording uses the cheapest pair that passes the bake-off. Before each live session, report cumulative spend (`SELECT ROUND(SUM(cost_usd),2) FROM model_calls` plus earlier databases). A recording process may raise `CPA_MAX_DAILY_COST_USD` for itself only; the per-run cap stays.
 
 ### 5.3 Future ContextProof model adapter (deferred, not implemented)

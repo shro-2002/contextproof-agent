@@ -36,7 +36,7 @@ Normative for `src/contextproof_agent/runtime/state_machine.py` and `runtime/wor
 | T16 | any Stage | `RETRY_WAIT` | Retryable error (§5); `resume_stage` := that stage, `next_attempt_at` persisted |
 | T17 | `RETRY_WAIT` | the stage in `resume_stage` | `next_attempt_at` reached |
 | T18 | any non-terminal | `FAILED` | Permanent error, attempts exhausted, unexpected exception, or run older than 15 minutes |
-| T19 | any non-terminal | `HALTED` | Kill switch engaged (boundary guard 1, or `ActionCancelled`/`KillSwitchEngaged` raised inside a stage) |
+| T19 | any non-terminal | `HALTED` | Kill switch engaged (boundary guard 1, or `ActionCancelled`/`KillSwitchEngaged` raised inside a stage). `ShutdownCancelled` is excluded: graceful shutdown makes no transition (§6) |
 | T20 | any Pre-ACTING state | `SUPERSEDED` | §3 guard 2 |
 
 There is no other transition. `ACTING`, `REPORTING`, and `RETRY_WAIT` resuming one of them, are never superseded: once writes begin the run finishes them. `EXTRACTING` and `PLANNING` are pure and have no retryable errors in practice; T16 still applies to them for uniformity.
@@ -51,7 +51,7 @@ A terminal run is never re-entered. A later delivery with the same `job_key` (LL
 | `FAILED`, `HALTED` | New job with `attempt_no = previous + 1` (unique `(job_key, attempt_no)`) |
 | Non-terminal | Absorbed |
 
-`contextproof rerun RUN_ID` creates the next attempt for a `FAILED` or `HALTED` run through the same function (API_CONTRACTS §5). Action idempotency keys derive from `job_key`, not from the attempt, so actions executed by an earlier attempt are skipped as duplicates and covered by reconciliation (§6).
+`contextproof rerun RUN_ID` creates the next attempt for a `FAILED` or `HALTED` run through the same function (API_CONTRACTS §5). Create-once actions (`create_repair_branch`, `open_pull_request`) have attempt-independent keys, so an earlier attempt's branch or repair PR is skipped as a duplicate and covered by reconciliation (§6). Mutable actions (`upsert_comment`, `set_status`) have keys that include the attempt number and a content id (LLD §8), so a successful rerun overwrites the `error` statuses and comment an earlier failed attempt left.
 
 `HALTED` is terminal by design: releasing the kill switch does **not** resume halted runs (ADR-012). The operator re-triggers with a push, a redelivery or `contextproof rerun`.
 
@@ -70,7 +70,7 @@ A terminal run is never re-entered. A later delivery with the same `job_key` (LL
 
 PLANNING never builds the comment or statuses; REPORTING builds them from final verdicts and ACTING outcomes, so the comment can link the repair PR (LLD §11).
 
-Whole-run wall clock limit: 15 minutes from `created_at`, then `FAILED` with `RUN_TIMEOUT`.
+Whole-run wall clock limit: 15 minutes from `jobs.started_at` (set by the attempt's first T1 transition to SNAPSHOTTING; time spent `QUEUED`, for example while the kill switch is engaged, does not count), then `FAILED` with `RUN_TIMEOUT`. Time in `RETRY_WAIT` does count.
 
 ## 3. Guards checked at every stage boundary (in order)
 
@@ -78,7 +78,7 @@ Whole-run wall clock limit: 15 minutes from `created_at`, then `FAILED` with `RU
 2. Supersession, Pre-ACTING only:
    a. Another job for the same `(repo, pr_number)` has a different `head_sha`, a later `created_at`, and a state not in {`FAILED`, `HALTED`, `SKIPPED`, `SUPERSEDED`} -> `SUPERSEDED`. Checked at every boundary before ACTING, so superseded runs stop spending.
    b. At the PLANNING -> ACTING boundary only: read the PR head once (`ForgePort.get_pr_head_sha`); if it differs from `trigger.head_sha` -> `SUPERSEDED`. This catches late or redelivered events for an old head.
-3. Run older than 15 minutes -> `FAILED` (`RUN_TIMEOUT`).
+3. More than 15 minutes since `jobs.started_at` -> `FAILED` (`RUN_TIMEOUT`). Not checked for `QUEUED` jobs.
 4. Before CLASSIFYING: daily or run budget exhausted -> skip model stages, PLANNING degraded (T7).
 
 ## 4. No-model and degraded paths
@@ -92,7 +92,7 @@ If no evaluated entry has `changed=true` evidence and none has a `FILE_TOUCHED` 
 If CLASSIFYING cannot produce verdicts (`BudgetExceeded` -> `BUDGET_EXCEEDED`; `ModelRefusal` after fallback -> `MODEL_REFUSED`; `ModelSchemaError` after its one repeat -> `SCHEMA_INVALID`; `ReplayMiss`, `ModelPermanentError` or exhausted retries -> `MODEL_UNAVAILABLE`):
 
 - every evaluated entry gets `INSUFFICIENT_EVIDENCE` with that reason code, except the next rule;
-- an entry whose tokens with `changed=true` evidence **all** have a deterministic replacement (LLD §5.4: `PATH_RENAMED`, `SCRIPT_RENAMED`, changed `VERSION_DECLARED`) gets `STALE_FACT`, source `deterministic`, reason `DETERMINISTIC_REPAIR`, and a code-built repair (LLD §6). Model outages therefore still produce substitution repairs;
+- an entry for which `deterministic_repair(entry)` exists (LLD §6.1: unprotected, non-normative, not edited in the PR, its deterministic stale set (LLD §5.5) non-empty and every token in it replaceable under the assertion rule of LLD §5.4, R2 to R10 pass) gets `STALE_FACT`, source `deterministic`, reason `DETERMINISTIC_REPAIR`, and that repair. `FILE_TOUCHED` rows never block this rule. Model outages therefore still produce substitution repairs;
 - `DETERMINISTIC_PATH_MISSING` entries get a comment note, never an edit;
 - `contextproof/memory=error` ("model unavailable: <reason>"), even when a deterministic repair PR is opened, because analysis did not complete.
 
@@ -109,7 +109,7 @@ More than 3,000 changed files: SNAPSHOTTING still reads instruction files at mer
 
 ### 4.5 Failed runs
 
-On `FAILED`, the worker makes a best-effort `set_status(error)` on both contexts through the gateway (subject to caps; outcome audited; a failure here is logged and ignored). Not on `HALTED`: the engaged switch blocks writes. Rule (LLD §11): `success` is set only when analysis completed.
+On `FAILED`, the worker makes a best-effort `set_status(error)` on both contexts through the gateway (subject to caps; outcome audited; a failure here is logged and ignored). These writes carry their own content id, so they execute even if REPORTING had already written `success` for a context in the same attempt; the `set_status` cap of 4 covers both. A later successful attempt overwrites them (LLD §8, `test_rerun_after_failed_overwrites_error_statuses`). Not on `HALTED`: the engaged switch blocks writes. Rule (LLD §11): `success` is set only when analysis completed.
 
 ## 5. Retry policy (`runtime/retry.py`)
 
@@ -132,10 +132,12 @@ On `FAILED`, the worker makes a best-effort `set_status(error)` on both contexts
 |---|---|---|---|
 | `create_repair_branch` | `get_ref_sha(branch)` and the commit's parent and tree | `executed` if parent is `base_sha` and tree equals the planned tree; any other commit -> `FAILED` (`BRANCH_CONFLICT`), no overwrite | re-execute |
 | `open_pull_request` | `find_open_pr_by_head(branch)` | `executed` | re-execute |
-| `upsert_comment` | `find_comment_by_marker` and body compare | `executed` if body equal | re-execute (upsert is safe) |
+| `upsert_comment` | `find_comment_by_marker` and compare of the content id (body without its footer line, LLD §8) | `executed` if content ids equal | re-execute (upsert is safe) |
 | `set_status` | `get_status(sha, context)` | `executed` if state and description equal | re-execute (last write wins) |
 
 The same per-action reconciliation runs immediately after a cancellation that arrived after the request was sent, even while halting (API_CONTRACTS §3.1 step 8).
+
+Graceful shutdown (Ctrl-C, SIGTERM): the worker stops picking jobs, then cancels in-flight children with the shutdown reason (`InFlightRegistry.cancel_all_for_shutdown()`, which does not touch `control_state` or its generation). Awaiters receive `ShutdownCancelled` (a subclass of `ActionCancelled`); the gateway records the truthful outcome (`cancelled`, or `cancel_requested` then reconciliation) and re-raises it; the worker checks `ShutdownCancelled` **before** `ActionCancelled`/`KillSwitchEngaged`, makes **no** state transition (the job stays in its stage, non-terminal), audits `system.stopped` and exits. On restart the job re-enters its stage and reconciles actions as above. Shutdown never produces `HALTED`.
 
 ## 7. Kill switch interaction (security/KILL_SWITCH_DESIGN.md)
 

@@ -71,7 +71,7 @@ class LocalForge:   # implements ForgePort
     name: Literal["local"] = "local"
     def __init__(self, db: Database, repo_dirs: Mapping[str, Path], inflight: InFlightRegistry) -> None
     async def create_repair_branch(self, repo: RepoRef, branch: str, base_sha: str,
-                                   files: Sequence[RepairFile], message: str) -> str   # commit sha
+                                   files: dict[str, str], message: str) -> str   # commit sha; files: path -> full new content (API §2.1, R2-05)
 def build_diff_excerpt(patches: Sequence[PatchInfo], instruction_paths: set[str],
                        base_instruction_texts: Sequence[str], max_chars: int) -> tuple[str, bool]
 def make_forge(settings: Settings, **deps) -> ForgePort       # forge/factory.py
@@ -83,7 +83,7 @@ def make_forge(settings: Settings, **deps) -> ForgePort       # forge/factory.py
 3. Given a non-default base branch whose policy differs from `main`, then the snapshot's policy text is `main`'s tip version.
 4. Given `create_repair_branch` with two files, then the branch points at one new commit whose parent is `base_sha`, only those files differ, no worktree or working-tree change exists, and a second create fails the compare-and-swap.
 5. Given a hostile `$HOME/.gitconfig` and a repo-local `pre-commit` hook, when snapshot and create run, then results equal the clean baseline and the hook never runs.
-6. Given a git wrapper that sleeps 10 s inside `create_repair_branch` run as a registered child, when the kill switch cancels it, then the child returns within 1 s and the subprocess is reaped.
+6. Given a git wrapper that sleeps 10 s inside `create_repair_branch` run inside the gateway's registered `forge_write` child, when the kill switch cancels that child, then it returns within 1 s, the subprocess is reaped, and the inner `run_git` calls did not register a second child (LLD §14.1).
 7. Given the CLI `local open-pr` against a running app, then 202 and a `QUEUED` job whose shas equal `git rev-parse`.
 8. Given a ref argument `--upload-pack=x`, then it is rejected before git runs.
 
@@ -107,17 +107,17 @@ def make_forge(settings: Settings, **deps) -> ForgePort       # forge/factory.py
 **Dependencies:** WP-02
 **Can run concurrently with:** WP-14, WP-16, WP-17, lanes 1 and 2
 **User story:** As a maintainer, I want only authentic, allowlisted pull request events from humans to start runs, exactly once each, so that forged, repeated or self-triggered webhooks never cause agent actions.
-**Technical description:** Harden the skeleton route per CD C3 Webhook ingress and API §4 webhook row. Order: size cap 5 MB (413, bounded read); HMAC `sha256=` over the raw body with `hmac.compare_digest` (401); no DB write of any kind before a valid signature, rejected requests counted in memory and logged to stderr at most once per 10 s (REG ARCH-15); JSON parse (400); event filter: `pull_request` actions `opened`, `synchronize`, `reopened`, `ready_for_review` (drafts processed); `push` ignored in P0 (REG COMP-07); `pull_request.head.ref` starting `contextproof/` -> 204 `ignored` (REG ARCH-06); `Trigger` validation (400); allowlist (403, delivery stored with `payload_json="{}"`); delivery dedupe (202 `duplicate: true`); `create_or_get` (202 with `job_id`). `GET /healthz`. Owns `server/app.py` (router auto-discovery from WP-01).
+**Technical description:** Harden the skeleton route per CD C3 Webhook ingress and API §4 webhook row. Order: size cap 5 MB (413, bounded read); HMAC `sha256=` over the raw body with `hmac.compare_digest` (401); no DB write of any kind before a valid signature, rejected requests counted in memory and logged to stderr at most once per 10 s (REG ARCH-15); JSON parse (400); event filter: `pull_request` actions `opened`, `synchronize`, `reopened`, `ready_for_review` (drafts processed); `push` ignored in P0 (REG COMP-07); the agent's own repair PR (head repo equals base repo **and** head ref matches `^contextproof/repair/pr-[0-9]{1,8}-[0-9a-f]{7}$`) -> 204 `ignored` (REG ARCH-06); any other head, including forks and branches merely named `contextproof/...`, is processed (status evasion by branch name closed, S0_CONDITIONS_RESOLUTION); `Trigger` validation (400); allowlist (403, delivery stored with `payload_json="{}"`); delivery dedupe (202 `duplicate: true`); `create_or_get` (202 with `job_id`). `GET /healthz`. Owns `server/app.py` (router auto-discovery from WP-01).
 **Business justification:** Autonomy 30% (event-driven trigger); Reliability 20% (exactly once); Guardrails bonus.
 **Implementation scope:** `server/webhook.py`, `server/app.py` (owner from now on), webhook fixtures.
 **Explicit non-goals:** No push support; no other events; no network call in the request path; no dashboard routes.
 **Expected files and modules:** `src/contextproof_agent/server/webhook.py`, `server/app.py`, `tests/integration/test_webhook.py`, `tests/fixtures/webhooks/{pr_opened,pr_synchronize,pr_fork,pr_self_head,push_default,issues_opened}.json`, `tests/security/test_sec_01_webhook.py`.
-**Input/output contracts:** `verify_signature(secret, body, header) -> bool`; `trigger_from_event(event, payload) -> Trigger | None`; responses per API §4 envelope.
+**Input/output contracts:** `verify_signature(secret, body, header) -> bool`; `trigger_from_event(event, payload) -> Trigger | None` (sets a placeholder `delivery_id`; the route overwrites it from `X-GitHub-Delivery`); responses per API §4 envelope. The webhook route is not Host-checked (API §4).
 **Security requirements:** T01 (HMAC before parse and before any write); T02 (delivery PK, job key); T14 (5 MB cap, bounded storage); T15 (strict validation, 400 not 500); T17 (fork flag carried); T10 (self-trigger loop prevented).
 **Acceptance criteria:**
 1. Given a validly signed `pull_request.opened` for an allowlisted repo, then 202 with `job_id`, one `deliveries` row and one `QUEUED` job.
 2. Given an invalid or missing signature, then 401 and zero rows in any table (row counts of every table unchanged).
-3. Given a signed PR event whose head ref is `contextproof/repair/pr-3-abc1234`, then 204 `ignored` and no job.
+3. Given a signed same-repo PR event whose head ref is `contextproof/repair/pr-3-abc1234`, then 204 `ignored` and no job; given head ref `contextproof/x`, or the repair-shaped ref from a fork, then 202 and a job (statuses still posted).
 4. Given the same delivery id twice, then the second is 202 `duplicate: true` with one job.
 5. Given a signed `push` or `issues` event, then 204.
 6. Given a non-allowlisted repo, then 403 and a delivery row with `payload_json="{}"`.
@@ -125,7 +125,7 @@ def make_forge(settings: Settings, **deps) -> ForgePort       # forge/factory.py
 
 **Tests:**
 - Positive: `test_pr_opened_enqueues` (AC1); `test_healthz_reports_kill_switch`; `test_draft_pr_processed`.
-- Negative: `test_unsigned_request_writes_nothing` (AC2, REG ARCH-15); `test_self_triggered_pr_ignored` (AC3, REG ARCH-06); `test_not_allowlisted_403` (AC6); `test_oversize_413`; `test_malformed_payload_400`.
+- Negative: `test_unsigned_request_writes_nothing` (AC2, REG ARCH-15); `test_self_triggered_pr_ignored` (AC3, REG ARCH-06); `test_contextproof_named_branch_not_ignored` (AC3); `test_not_allowlisted_403` (AC6); `test_oversize_413`; `test_malformed_payload_400`.
 - Edge: `test_duplicate_delivery_202_duplicate` (AC4); `test_push_and_other_events_ignored` (AC5); `test_rejection_log_rate_limited` (AC7).
 
 **Required completion evidence:** pytest summary; a `curl` example with computed signature and its 202 response in the commit body.
@@ -143,7 +143,7 @@ def make_forge(settings: Settings, **deps) -> ForgePort       # forge/factory.py
 **Dependencies:** WP-02
 **Can run concurrently with:** WP-14, WP-15, WP-17 step 1, lanes 1 and 2
 **User story:** As a judge without an API key, I want recorded model answers to replay exactly and visibly, and as the owner I want hard spend limits, so that the judge path costs nothing and live runs cannot overspend.
-**Technical description:** MPI §3 Registry and budget, §4 Price table, §5.2 ReplayProvider and §2.1 Request hash (REG ARCH-01): `request_hash = sha256(canonical_json({role, model, prompt_version, schema_version, payload}))`; `meta` (run id, nonce) never hashed. Fixtures `CPA_REPLAY_DIR/<role>/<request_hash>.json` store the redacted request payload with output and usage (REG MOD-08). Replay usage model is labelled `replay of <recorded_model>` (REG COMP-04). Every call inserts one `model_calls` row. `contextproof spend` prints cumulative live spend across given database files (REG MOD-06 ledger).
+**Technical description:** MPI §3 Registry and budget, §4 Price table, §5.2 ReplayProvider and §2.1 Request hash (REG ARCH-01): `request_hash = sha256(canonical_json({role, model, prompt_version, schema_version, payload}))`; `meta` (run id, nonce) never hashed. Fixtures `CPA_REPLAY_DIR/<role>/<request_hash>.json` store the redacted request payload with output and usage (REG MOD-08). R2-07: a fixture with `"outcome": "truncated"` makes replay raise `ModelOutputTruncated` so the stage halves exactly as it did when recording; a retried or fallback answer is stored under the **original** request hash (role's configured model) with `recorded_model` = the answering model. Replay usage model is labelled `replay of <recorded_model>` (REG COMP-04). Every call inserts one `model_calls` row. `contextproof spend` prints cumulative live spend across given database files (REG MOD-06 ledger).
 **Business justification:** Engineering 15% (provider independence); Reliability 20% (budget stop); judge path at zero cost.
 **Implementation scope:** `model/registry.py` (replace stub), `model/pricing.py`, `model/replay_provider.py` (provider, `request_hash`, `write_replay_fixture`), `cli/spend.py`, provider contract test skeleton (MPI §6 items 1-5).
 **Explicit non-goals:** No SDK code (WP-17); no prompts (WP-18); no fuzzy replay; no future-model adapter.
@@ -154,7 +154,8 @@ def request_hash(role: str, model: str, payload: BaseModel) -> str
 def get_provider(role: Literal["classify", "verify"], settings: Settings) -> tuple[ModelProvider, str]
 class BudgetGuard:
     async def check(self, run_id: str, prompt_chars: int, max_output_tokens: int, model: str) -> None  # BudgetExceeded
-def write_replay_fixture(role: str, req_hash: str, payload: dict, result: ClassifyResult | VerifyResult, dir: Path) -> Path
+def write_replay_fixture(role: str, req_hash: str, payload: dict, result: ClassifyResult | VerifyResult | Literal["truncated"],
+                         dir: Path, *, recorded_model: str) -> Path
 ```
 **Security requirements:** T10 (run and day caps before every call); T19 (exact-hash replay; fixture output re-validated; fixtures still pass fusion, validator and gateway); T08 (fixture payloads redacted; no secrets).
 **Acceptance criteria:**
@@ -165,11 +166,13 @@ def write_replay_fixture(role: str, req_hash: str, payload: dict, result: Classi
 5. Given `max_run_cost_usd=0.01` and an estimate of 0.02, then `BudgetExceeded(scope="run")` and the provider is not invoked; same for the UTC day cap.
 6. Given a fixture output with label `MAYBE`, then `ModelSchemaError`.
 7. Given two database files with live calls, then `contextproof spend` prints their summed cost.
+8. (R2-07) Given a truncation marker for a 12-entry batch and fixtures for its two halves, when the classify stage replays, then it receives `ModelOutputTruncated`, requests the halves and ends with zero `ReplayMiss`.
+9. (R2-07) Given a verify answer recorded after a refusal retry on the classifier's model, then replay of the original request (verifier model in the hash) returns it and the label reads "replay of <classifier model>".
 
 **Tests:**
 - Positive: `test_request_hash_excludes_meta` (AC1); `test_replay_returns_fixture_output`; `test_replay_runs_labelled` (AC2, REG COMP-04); `test_price_table_costs`.
 - Negative: `test_replay_miss_raises_and_records_row` (AC3); `test_budget_run_and_day_caps_block_call` (AC5); `test_invalid_fixture_output_raises_schema_error` (AC6).
-- Edge: `test_fixture_contains_request_payload` (AC4, REG MOD-08); `test_unknown_model_price_conservative_estimate`; `test_day_boundary_uses_utc_date`; `test_spend_ledger_sums_databases` (AC7).
+- Edge: `test_fixture_contains_request_payload` (AC4, REG MOD-08); `test_unknown_model_price_conservative_estimate`; `test_day_boundary_uses_utc_date`; `test_spend_ledger_sums_databases` (AC7); `test_replay_truncation_marker_replays_halving` (AC8, R2-07); `test_retry_answer_stored_under_original_hash` (AC9, R2-07).
 
 **Required completion evidence:** pytest summary; one generic fixture committed under `tests/fixtures/replay/`.
 **Definition of done:** Global DoD; no `anthropic` or `httpx` import in these modules; registry stub replaced; skeleton test green.
@@ -186,7 +189,7 @@ def write_replay_fixture(role: str, req_hash: str, payload: dict, result: Classi
 **Dependencies:** WP-01 for step 1 (live probe); WP-13 and WP-16 for the adapter. Owner: OWN-3 approval and key, OWN-4 model availability.
 **Can run concurrently with:** WP-14, WP-15, WP-18 (against the provider protocol), lanes 1 and 2
 **User story:** As the operator of live mode, I want classify and verify calls to Claude to return schema-checked answers and to fail in typed, audited ways, so that no verdict is malformed and no transient fault becomes a wrong action.
-**Technical description:** Step 1 (day one, as soon as OWN-3 approves; spend under $0.25): a throwaway probe confirms with real calls that `claude-sonnet-5-5` and `claude-haiku-5-5` are available on the owner's account (OWN-4), that `messages.parse(output_format=...)` works, whether `effort` is accepted alongside `output_format`, where the server-side fallback parameter goes (beta `server-side-fallback-2026-07-01`), and the `output_tokens` of one 12-entry classify batch (REG MOD-01). Findings go to the completion evidence and the architect. Step 2: adapter per MPI §5.1 AnthropicProvider: `AsyncAnthropic(max_retries=0, timeout=..., http_client=egress.sdk_http_client())`; `max_tokens=16000`; `stop_reason == "max_tokens"` raises `ModelOutputTruncated`; refusal: Sonnet role uses server-side fallback and records the answering model; Haiku role retries once with the classifier model and marks the verifier not independent for the run; surviving refusal raises `ModelRefusal`; exception mapping most-specific first; record mode writes fixtures via WP-16. No tools, no `thinking` with `disabled` or `budget_tokens`. `ANTHROPIC_BASE_URL` with a non-allowlisted host fails startup (exit 78).
+**Technical description:** Step 1 (day one, as soon as OWN-3 approves; spend under $0.25): a throwaway probe confirms with real calls that `claude-sonnet-5-5` and `claude-haiku-5-5` are available on the owner's account (OWN-4), that `messages.parse(output_format=...)` works, whether `effort` is accepted alongside `output_format`, where the server-side fallback parameter goes (beta `server-side-fallback-2026-07-01`), and the `output_tokens` of one 12-entry classify batch (REG MOD-01). Findings go to the completion evidence and the architect. Step 2: adapter per MPI §5.1 AnthropicProvider: `AsyncAnthropic(max_retries=0, timeout=..., http_client=egress.sdk_http_client())`; `max_tokens=16000`; `stop_reason == "max_tokens"` raises `ModelOutputTruncated`; refusal by capability (MPI §5.1, R2-07): a model listed in `SERVER_FALLBACK_MODELS` uses server-side fallback and records the answering model; otherwise one retry on the other role's model (none if both roles use the same model), marking the verifier not independent when the verify role is answered by the classifier's model; record mode stores the answer under the original request hash; a truncated call in record mode writes a truncation marker fixture; surviving refusal raises `ModelRefusal`; SDK pinned at `anthropic==0.125.0` by WP-01 (the 1.x line depends on `httpx2`, which the egress transport does not cover): the step-1 probe confirms `messages.parse(output_format=...)` and the fallback beta on that version, else an ADR note records the workaround; exception mapping most-specific first; record mode writes fixtures via WP-16. No tools, no `thinking` with `disabled` or `budget_tokens`. `ANTHROPIC_BASE_URL` with a non-allowlisted host fails startup (exit 78).
 **Business justification:** Usefulness 25% (semantic classification); Reliability 20% (refusal, truncation and outage degrade cleanly); Engineering 15% (SDK in one module).
 **Implementation scope:** `model/anthropic_provider.py`, `scripts/probe_anthropic.py` (live, opt-in), stubbed-SDK contract tests (MPI §6 items 1-7), live tests under `CPA_LIVE_TESTS=1`.
 **Explicit non-goals:** No retries inside the adapter; no prompt construction; no streaming; no prompt caching.
@@ -194,7 +197,7 @@ def write_replay_fixture(role: str, req_hash: str, payload: dict, result: Classi
 **Input/output contracts:** `classify(req, *, model, timeout_s) -> ClassifyResult`; `verify(req, *, model, timeout_s) -> VerifyResult`; raises `ModelRetryableError`, `ModelPermanentError`, `ModelRefusal`, `ModelOutputTruncated`, `ModelSchemaError`.
 **Security requirements:** T03 (no `tools` key; untrusted data only in the user envelope); T08 (key from settings only; redacted in exceptions); T09 (SDK traffic through the egress transport); T20 (refusal and truncation never become verdicts).
 **Acceptance criteria:**
-1. Given a stub returning `stop_reason="refusal"` for the Sonnet role and a fallback answer, then the result is returned and `usage.model` is the answering model; given a Haiku-role refusal, then one retry with the classifier model is made and recorded.
+1. Given a stub returning `stop_reason="refusal"` for a model in `SERVER_FALLBACK_MODELS` and a fallback answer, then the result is returned and `usage.model` is the answering model; for a model without fallback, then one retry with the other role's model is made and recorded; with both roles on the same model, then no retry and `ModelRefusal`. This holds whichever model the bake-off assigns to which role.
 2. Given `stop_reason="max_tokens"`, then `ModelOutputTruncated`.
 3. Given any call, then the stub sees `http_client` from the egress module, no `tools`, no `tool_choice` and exactly one user message.
 4. Given `RateLimitError`, then `ModelRetryableError`; given `AuthenticationError`, then `ModelPermanentError`; the key never appears in exception text.
@@ -204,7 +207,7 @@ def write_replay_fixture(role: str, req_hash: str, payload: dict, result: Classi
 
 **Tests:**
 - Positive: `test_classify_parses_output_and_usage`; `test_record_mode_writes_loadable_fixture` (AC5).
-- Negative: `test_refusal_then_fallback_recorded` (AC1, REG MOD-05); `test_max_tokens_raises_truncated` (AC2); `test_error_mapping` (AC4); `test_unallowlisted_base_url_exit_78`.
+- Negative: `test_refusal_then_fallback_recorded` (AC1, REG MOD-05); `test_refusal_policy_by_capability_not_role` (AC1, R2-07); `test_record_mode_writes_truncation_marker`; `test_max_tokens_raises_truncated` (AC2); `test_error_mapping` (AC4); `test_unallowlisted_base_url_exit_78`.
 - Edge: `test_sdk_client_uses_egress_transport` (AC3, REG MOD-07); `test_request_has_no_tools_and_single_user_message` (AC3); `test_live_classify_batch_12_records_output_tokens` (AC6, `live`).
 
 **Required completion evidence:** probe output (models, flags, tokens, cost, cumulative spend before and after); unit test summary.
@@ -222,7 +225,7 @@ def write_replay_fixture(role: str, req_hash: str, payload: dict, result: Classi
 **Dependencies:** WP-16, WP-13
 **Can run concurrently with:** WP-17 adapter, WP-19 (prompt builder for verify first), WP-20, lanes 1 and 2
 **User story:** As a security-minded maintainer, I want every model request built from a fixed prompt and one machine-encoded data block that never asks the model for instruction text, so that repository content is analysed as data and replay hashes stay stable.
-**Technical description:** LLD §10 Prompt envelope and MPI §2 Protocol. `model/prompts.py`: static system prompts with `PROMPT_VERSION` and a stored hash; the model returns label, cited evidence and `stale_tokens`, with rationale only for non-VALID labels; it is never asked for repair text (REG SECF-01). `build_classify_requests(...)` splits evaluated entries into batches of at most 12, refs `e1..eN` in evaluated order, evidence ids from WP-04, neighbours from merge-base text, every string redacted, payload free of run, job, delivery ids and timestamps. `build_verify_request(...)` builds `VerifyItem`s without proposed label, rationale, confidence or stale tokens (for WP-19). `pipeline/classify.py` replaces the stub: one call per batch through `InFlightRegistry.run("model", ...)`; `ModelOutputTruncated` -> re-send the batch as two halves (single-entry batch -> `INSUFFICIENT_EVIDENCE` `SCHEMA_INVALID`); other schema failures repeated once; post-processing per MPI §7 (clamp confidence, truncate rationale to 400, drop unknown refs, `CITED_EVIDENCE_MISSING`, filter `stale_tokens` to the entry's claim tokens); degraded outputs per ASM §4.2 reason codes; audit `model.request` (redacted payload) and `model.response`; `injection.observed`. `needs_model(bundle)` implements the ASM §4.1 condition for the worker (T6).
+**Technical description:** LLD §10 Prompt envelope and MPI §2 Protocol. `model/prompts.py`: static system prompts with `PROMPT_VERSION` and a stored hash; the model returns label, cited evidence and `stale_tokens`, with rationale only for non-VALID labels; it is never asked for repair text (REG SECF-01). `build_classify_requests(...)` splits evaluated entries into batches of at most 12, refs `e1..eN` in evaluated order, evidence ids from WP-04, neighbours from merge-base text, every string redacted, payload free of run, job, delivery ids and timestamps. `build_verify_request(...)` builds `VerifyItem`s without proposed label, rationale, confidence or stale tokens (for WP-19). Only `EvidenceBundle.evaluated_entry_ids` and their evidence enter a payload: unprotected `edited_in_pr` entries and new head entries never do (LLD §2.1). `pipeline/classify.py` replaces the stub (keeping the `needs_model` export the WP-01 stub introduced): one call per batch through `InFlightRegistry.run("model", ...)`; `ModelOutputTruncated` -> re-send the batch as two halves (single-entry batch -> `INSUFFICIENT_EVIDENCE` `SCHEMA_INVALID`); other schema failures repeated once; post-processing per MPI §7 (clamp confidence, truncate rationale to 400, drop unknown refs, `CITED_EVIDENCE_MISSING`, filter `stale_tokens` to the entry's claim tokens); degraded outputs per ASM §4.2 reason codes; audit `model.request` (redacted payload) and `model.response`; `injection.observed`. `needs_model(bundle)` implements the ASM §4.1 condition for the worker (T6).
 **Business justification:** Reliability 20% and Guardrails bonus (injection resistance); Usefulness 25%; judge path (stable hashes).
 **Implementation scope:** `model/prompts.py`, `pipeline/classify.py`, prompt snapshot tests.
 **Explicit non-goals:** No PR title, body, commit messages, issues, CI logs or author names; no few-shot examples from external data or the Trap Pack; no verification.
@@ -248,11 +251,12 @@ async def run(ctx: RunContext) -> ClassifyStageOutput
 7. Given `ReplayMiss`, then all evaluated entries are `INSUFFICIENT_EVIDENCE` `MODEL_UNAVAILABLE` and the stage does not raise.
 8. Given the kill switch engaged during a pending model call, then the call is cancelled and the stage raises `ActionCancelled`.
 9. Given no evaluated entry with changed evidence or touched token, then `needs_model` is false.
+10. Given a PR that rewords an unprotected entry, then neither the merge-base entry nor the new head entry appears in any classify payload, and the request hashes of the other entries' batches equal those of a run without the rewording.
 
 **Tests:**
 - Positive: `test_request_hash_stable_across_runs` (AC1, REG ARCH-01); `test_batches_of_at_most_12` (AC2); `test_no_model_call_when_no_changed_evidence` (AC9, REG MOD-04).
 - Negative: `test_truncation_halves_batch` (AC3, REG MOD-01); `test_sec_20_unknown_ref_dropped_missing_verdict_insufficient`; `test_replay_miss_degrades_model_unavailable` (AC7); `test_request_contains_no_pr_metadata_or_ids`.
-- Edge: `test_long_rationale_truncated_not_error` (AC4, REG MOD-01); `test_fake_closing_tag_stays_inside_json` (AC5); `test_stale_tokens_filtered` (AC6); `test_kill_cancels_pending_model_call_child` (AC8, REG ARCH-02); `test_system_prompt_version_hash`.
+- Edge: `test_long_rationale_truncated_not_error` (AC4, REG MOD-01); `test_fake_closing_tag_stays_inside_json` (AC5); `test_stale_tokens_filtered` (AC6); `test_kill_cancels_pending_model_call_child` (AC8, REG ARCH-02); `test_system_prompt_version_hash`; `test_edited_and_head_entries_excluded_from_payload` (AC10, C2).
 
 **Required completion evidence:** pytest summary; one rendered envelope for a 2-entry generic fixture in the commit body.
 **Definition of done:** Global DoD; any prompt text change bumps `PROMPT_VERSION`; classify stub replaced; skeleton test green.
@@ -302,7 +306,7 @@ async def run(ctx: RunContext) -> ClassifyStageOutput
 **Dependencies:** WP-13, WP-14 (`diff_excerpt`, factory), WP-03 (discovery)
 **Can run concurrently with:** WP-18, WP-19, lanes 1 and 2, proof packages up to V2
 **User story:** As the agent in live mode, I want to read a pull request and write a complete repair branch to GitHub in one atomic step, so that the same pipeline acts on a real repository with nothing half-written.
-**Technical description:** ForgePort `name="github"` using only the REST calls in API §7 GitHub REST calls used (revision 2), headers per §7, error mapping per CD C5 Forge adapters. Reads: PR files (100 per page, max 30 pages; above 3,000 files `changeset_too_large`), compare `base...head` for `merge_base_commit.sha` (REG ARCH-05), trees `?recursive=1` keeping modes 100644 and 100755 only (REG SECF-02), contents at merge base, head and default-branch tip (policy file and the instruction files it names, REG SECF-04), PR head sha, refs, commits, issue comments, commit statuses, open PRs by head and by head prefix. Writes (REG SECF-06): `create_repair_branch` creates blobs, a tree on the parent's tree, a commit with parent `base_sha`, then `POST git/refs` at that commit, so the branch appears only complete; `open_pull_request`, `upsert_comment` (marker-based), `set_status` (140-char description). No merge, close, delete, label or force endpoints exist. The gateway (WP-10) performs the tamper check through `get_ref_sha`.
+**Technical description:** ForgePort `name="github"` using only the REST calls in API §7 GitHub REST calls used (revision 2), headers per §7, error mapping per CD C5 Forge adapters. Reads: PR files (100 per page, max 30 pages; above 3,000 files `changeset_too_large`), compare `base...head` for `merge_base_commit.sha` (REG ARCH-05), trees `?recursive=1` keeping modes 100644 and 100755 only (REG SECF-02), contents at merge base, head and default-branch tip (policy file and the instruction files it names, REG SECF-04), PR head sha, refs, commits, issue comments, commit statuses, open PRs by head and by head prefix. Writes (REG SECF-06): `create_repair_branch(repo, branch, base_sha, files: dict[str, str], message)` (API §2.1) creates blobs, a tree on the parent's tree, a commit with parent `base_sha`, then `POST git/refs` at that commit, so the branch appears only complete; `open_pull_request`, `upsert_comment` (marker-based), `set_status` (140-char description). No merge, close, delete, label or force endpoints exist. The gateway (WP-10) performs the tamper check through `get_ref_sha`.
 **Business justification:** Autonomy 30% and Demo 10% (real GitHub action); Engineering 15% (least-privilege API surface, ADR-011).
 **Implementation scope:** `forge/github.py`; tests with `httpx.MockTransport` injected through `EgressClient`.
 **Explicit non-goals:** No GraphQL, GitHub App auth, push triggers, fork writes or PR title/body reads for analysis (ADR-013); no retries inside the adapter.

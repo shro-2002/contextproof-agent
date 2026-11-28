@@ -66,5 +66,5 @@ Compromise of GitHub, Anthropic or the operator's machine; malicious maintainers
 7. With the kill switch engaged, zero privileged calls start, and in-flight child tasks are cancelled exactly once per engage.
 8. Model requests contain no tools and no PR title/body/commit messages.
 9. Every privileged attempt, including blocked and cancelled ones, has an audit event.
-10. No model-written text reaches an instruction file: every committed change is a `STALE_FACT` token substitution that passes R9 and R10.
+10. No model-written text reaches an instruction file: every committed change is a `STALE_FACT` token substitution that passes R9 and R10, in an entry that is neither protected nor normative.
 11. An action is recorded `cancelled` only if its request was never sent.

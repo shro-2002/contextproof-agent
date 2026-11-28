@@ -11,6 +11,7 @@ flowchart LR
   W02 --> W08[WP-08 audit]
   W02 --> W09[WP-09 kill switch]
   W02 --> W11[WP-11 runtime]
+  W01 -. needs_model stub .-> W11
   W02 --> W14[WP-14 LocalForge]
   W02 --> W15[WP-15 ingress]
   W02 --> W16[WP-16 providers+replay]

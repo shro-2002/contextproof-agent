@@ -68,7 +68,7 @@ class Entry(BaseModel):
     normative: bool        # deterministic modal detection (LLD §3)
     protected: bool        # matched by a policy rule (policy from the default branch tip)
     policy_rule_id: str | None
-    edited_in_pr: bool     # base entry absent at head in a file the PR modified (LLD §2); never repaired
+    edited_in_pr: bool     # base entry absent at head in a file the PR modified (LLD §2, §2.1); never repaired
 
 class ClaimToken(BaseModel):
     kind: Literal["path", "command", "script", "symbol", "version", "dependency"]
@@ -121,8 +121,14 @@ class Repair(BaseModel):                  # built only by build_substitution_rep
     repaired: str
     substitutions: tuple[Substitution, ...]
 
+class VerifiedRepair(BaseModel):          # LLD §2.1: an edit in the PR proven equal to the code-built repair
+    base_entry_id: str
+    head_entry_id: str
+    file: str
+    substitutions: tuple[Substitution, ...]
+
 class FinalVerdict(BaseModel):
-    entry_id: str
+    entry_id: str                         # merge-base entry id; a head entry id only for HEAD_FACT_MISSING (LLD §2.1)
     label: Label
     source: Literal["classifier+verifier", "classifier_valid", "downgraded", "deterministic", "deterministic_flag", "not_evaluated"]
     reason_code: str                      # see §1.1
@@ -185,6 +191,7 @@ class GuardFinding(BaseModel):
     rule_id: str; entry_id: str
     change: Literal["modified", "deleted", "context"]
     detail: str                      # deterministic, e.g. "heading changed", "entry added in same section"
+    cause_entry_ids: tuple[str, ...] = ()   # LLD §3.2: entries whose change caused a context finding; "line:<n>" for lines outside entries
 
 class ExtractOutput(BaseModel):                 # EXTRACTING checkpoint
     base_entries: tuple[Entry, ...]; head_entries: tuple[Entry, ...]
@@ -209,16 +216,18 @@ class PlanOutput(BaseModel):                    # PLANNING checkpoint
     validations: tuple[RepairValidation, ...]
     proposals: tuple[ActionProposal, ...]       # repair proposals only: create_repair_branch, open_pull_request (or empty)
     new_file_contents: dict[str, str]           # path -> full new content at head
+    verified_repairs: tuple[VerifiedRepair, ...]            # LLD §2.1
+    effective_guard_findings: tuple[GuardFinding, ...]      # guard findings after the LLD §3.2 exemption; REPORTING uses these
 
 class ActOutput(BaseModel):                     # ACTING and REPORTING checkpoints
     outcomes: tuple[ActionOutcome, ...]
 ```
 
-REPORTING composes the `upsert_comment` and two `set_status` proposals from `PlanOutput.final_verdicts`, ACTING outcomes and guard findings (LLD §11), then executes them through the gateway. `ModelUsage` is defined in MODEL_PROVIDER_INTERFACE §2 and imported here.
+REPORTING composes the `upsert_comment` and two `set_status` proposals from `PlanOutput.final_verdicts`, ACTING outcomes and `PlanOutput.effective_guard_findings` (or `ExtractOutput.guard_findings` on the T4 path) (LLD §11), then executes them through the gateway. `ModelUsage` (fields as in MODEL_PROVIDER_INTERFACE §2) is **defined in this module** and re-exported by `model/provider.py`, so that `domain` never imports `model` (no import cycle).
 
 ### 1.1 Reason codes (`FinalVerdict.reason_code`)
 
-`AGREED`, `CLASSIFIER_VALID`, `NO_CHANGED_EVIDENCE`, `DETERMINISTIC_REPAIR`, `VERIFIER_DISAGREED`, `CITED_EVIDENCE_MISSING`, `PROTECTED_ENTRY`, `NO_DETERMINISTIC_REPAIR`, `REPAIR_INVALID`, `SCHEMA_INVALID`, `MODEL_REFUSED`, `MODEL_UNAVAILABLE`, `BUDGET_EXCEEDED`, `ENTRY_CAP`, `DETERMINISTIC_PATH_MISSING`.
+`AGREED`, `CLASSIFIER_VALID`, `NO_CHANGED_EVIDENCE`, `DETERMINISTIC_REPAIR`, `VERIFIER_DISAGREED`, `CITED_EVIDENCE_MISSING`, `PROTECTED_ENTRY`, `NORMATIVE_ENTRY`, `NO_DETERMINISTIC_REPAIR`, `REPAIR_INVALID`, `SCHEMA_INVALID`, `MODEL_REFUSED`, `MODEL_UNAVAILABLE`, `BUDGET_EXCEEDED`, `ENTRY_CAP`, `DETERMINISTIC_PATH_MISSING`, `REPAIRED_IN_PR`, `EDITED_IN_PR`, `HEAD_FACT_MISSING`.
 
 `MODEL_UNAVAILABLE` covers `ReplayMiss`, `ModelPermanentError` and exhausted retries; `SCHEMA_INVALID` is only for schema failures and single-entry truncation.
 
@@ -272,22 +281,22 @@ class ActionGateway:
 1. Kill switch engaged (read from DB, no cache) -> `blocked_kill_switch`.
 2. Action type in the allowlist (§3.2 table) -> else `blocked_policy`.
 3. Repository in `CPA_REPO_ALLOWLIST` (every action type) -> else `blocked_policy`.
-4. Per-run cap not exceeded: `create_repair_branch` 1, `open_pull_request` 1, `upsert_comment` 1, `set_status` 2. A cap counts distinct idempotency keys of the run whose row reached `attempted` (any status except `blocked_*` and `skipped_duplicate`) -> else `blocked_policy`.
+4. Per-run cap not exceeded: `create_repair_branch` 1, `open_pull_request` 1, `upsert_comment` 1, `set_status` 4 (two contexts, at most two contents each: the report value and a best-effort `error`, LLD §8). A cap counts distinct idempotency keys of the run whose row reached `attempted` (any status except `blocked_*` and `skipped_duplicate`) -> else `blocked_policy`.
 5. Scope rules (§3.2) -> else `blocked_policy`.
 6. Outbound content scan (LLD §9): exact values of loaded secrets and secret-shaped tokens in any body, file content or description -> else `blocked_policy`.
-7. Idempotency: a row with the same key and status `executed` or `executed_before_cancel` -> `skipped_duplicate` (returns stored `forge_ref`). A row in `attempted`, `cancel_requested` or `cancel_outcome_unknown` is reconciled first (AGENT_STATE_MACHINE §6).
+7. Idempotency: a row with the same key and status `executed` or `executed_before_cancel` -> `skipped_duplicate` (returns stored `forge_ref`). Keys follow LLD §8: create-once actions are attempt-independent; mutable actions (`upsert_comment`, `set_status`) include the attempt number and a content id, so a rerun always rewrites them and same-content re-composition in one attempt is skipped. A row in `attempted`, `cancel_requested` or `cancel_outcome_unknown` is reconciled first (AGENT_STATE_MACHINE §6).
 8. Execute as a child task via `InFlightRegistry.run("forge_write", ...)`: record `attempted`, emit `action.pending`, wait `CPA_ACTION_GRACE_MS`, re-check the kill switch, record `sent=1`, then call the forge.
    - Cancelled before `sent=1` (during the grace wait or the re-check) -> `cancelled`.
    - Cancelled after `sent=1` -> row `cancel_requested`; the gateway runs the read-only reconciliation for this one action even while halting -> `cancelled_before_effect`, `executed_before_cancel` (forge_ref of the object found) or, if the read fails, `cancel_outcome_unknown`.
    - Forge error -> classified retryable or permanent.
-   The gateway then raises `KillSwitchEngaged` to the worker for any cancellation outcome.
+   The gateway then raises `KillSwitchEngaged` to the worker for any kill-switch cancellation outcome (the worker ends the run `HALTED`), or `ShutdownCancelled` when the child was cancelled by graceful shutdown (the worker leaves the job in its stage for restart; AGENT_STATE_MACHINE §6). The outcome row is recorded truthfully in both cases.
 9. Every final outcome, including blocks, is one audit event `action.outcome`.
 
 ### 3.2 Action params and scope rules
 
 | Action | Params | Scope rules |
 |---|---|---|
-| `create_repair_branch` | `branch`, `base_sha`, `files` (JSON object path -> full content), `message`, `scope` (JSON object path -> `[[start,end],...]` head line ranges) | `branch` matches `^contextproof/repair/pr-[0-9]{1,8}-[0-9a-f]{7}$`; `base_sha` equals trigger `head_sha`; trigger is not a fork; every path is in the run's instruction-file set, is a regular blob at head, is not under `.github/workflows/` and is not `.contextproof/policy.yml`; for every path, every changed line of (current **head** content -> new content), computed with `difflib`, lies within that path's `scope` ranges |
+| `create_repair_branch` | `branch`, `base_sha`, `files` (JSON-encoded object path -> full new content; the same `dict[str, str]` is passed to `ForgePort.create_repair_branch`), `message`, `scope` (JSON-encoded object path -> `[[start,end],...]` head line ranges, same keys as `files`). There is no `RepairFile` type and no list form | `branch` matches `^contextproof/repair/pr-[0-9]{1,8}-[0-9a-f]{7}$`; `base_sha` equals trigger `head_sha`; trigger is not a fork; at most 5 paths; `files` and `scope` have identical key sets; every path is in the run's instruction-file set, is a regular blob at head, is not under `.github/workflows/` and is not `.contextproof/policy.yml`; for every path, every changed line of (current **head** content -> new content), computed with `difflib`, lies within that path's `scope` ranges |
 | `open_pull_request` | `head`, `base`, `title`, `body` | `head` equals the run's planned repair branch; `base` equals trigger `head_ref`; trigger is not a fork; trigger `head_ref` does not start with `contextproof/`; immediately before the call `get_ref_sha(head)` equals the commit recorded by this run's `create_repair_branch` outcome, else `failed` with detail `BRANCH_TAMPERED` and the run ends `FAILED` |
 | `upsert_comment` | `pr_number`, `marker`, `body` | `pr_number` equals trigger PR; `marker` equals `<!-- contextproof:summary -->` (one summary comment per PR, updated in place); body built by the report composer |
 | `set_status` | `sha`, `context`, `state`, `description` | `sha` equals trigger `head_sha`; `context` in {`contextproof/memory`, `contextproof/policy-guard`}; description <= 140 chars |
@@ -298,11 +307,11 @@ There is no code path for merge, delete, force-push, close, approve, label, or w
 
 ## 4. HTTP API (FastAPI app, `src/contextproof_agent/server/app.py`)
 
-Bind address defaults to `127.0.0.1:8787`. The webhook path may be exposed through `gh webhook forward` or smee (smee channels are public relays of payloads and signatures); the dashboard and control endpoints must not be exposed publicly. Every request's `Host` header must be `127.0.0.1:<port>` or `localhost:<port>`, else `403 HOST_NOT_ALLOWED` (DNS-rebinding defence).
+Bind address defaults to `127.0.0.1:8787`. The webhook path may be exposed through `gh webhook forward` or smee (smee channels are public relays of payloads and signatures); the dashboard and control endpoints must not be exposed publicly. On the dashboard and control routes (`GET /`, `/app.js`, `/app.css` and every `/api/*` route) the `Host` header must be `127.0.0.1:<port>` or `localhost:<port>`, else `403 HOST_NOT_ALLOWED` (DNS-rebinding defence; WP-12). `POST /webhooks/github` and `GET /healthz` are not Host-checked: the webhook is authenticated by HMAC and may arrive through a tunnel or relay.
 
 | Method and path | Auth | Request | Response |
 |---|---|---|---|
-| `POST /webhooks/github` | HMAC `X-Hub-Signature-256` with `GITHUB_WEBHOOK_SECRET` (constant-time compare, before parsing) | GitHub payload; headers `X-GitHub-Event`, `X-GitHub-Delivery` | `202 {"data":{"job_id":"...","duplicate":false},"error":null}`; `204` ignored event (including `push` and PRs whose head ref starts `contextproof/`); `401` bad signature; `400` malformed; `413` body > 5 MB; `403` repo not allowlisted |
+| `POST /webhooks/github` | HMAC `X-Hub-Signature-256` with `GITHUB_WEBHOOK_SECRET` (constant-time compare, before parsing) | GitHub payload; headers `X-GitHub-Event`, `X-GitHub-Delivery` | `202 {"data":{"job_id":"...","duplicate":false},"error":null}`; `204` ignored event (including `push`, and the agent's own repair PRs: head repo equals base repo **and** head ref matches `^contextproof/repair/pr-[0-9]{1,8}-[0-9a-f]{7}$`; other `contextproof/...` heads and forks are processed); `401` bad signature; `400` malformed; `413` body > 5 MB; `403` repo not allowlisted |
 | `GET /healthz` | none | | `200 {"data":{"status":"ok","kill_switch":"released"|"engaged"},"error":null}` |
 | `GET /`, `GET /app.js`, `GET /app.css` | none (localhost) | | dashboard files; header `Content-Security-Policy: default-src 'self'` |
 | `GET /api/runs?limit=20&cursor=<id>` | none (localhost) | | `{"data":[RunSummary],"meta":{"cursor":"...","has_more":bool}}` |

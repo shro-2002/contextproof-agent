@@ -56,7 +56,23 @@ Parsing uses a line scanner (no markdown library):
 7. `normalized_text` for the id = text with runs of whitespace collapsed to one space and stripped. `entry_id = "ent_" + sha256(f"{file}\n{normalized_text}").hexdigest()[:12]`. Duplicate ids within a file get `#n` appended to the hash input in order of appearance.
 8. `line_start`/`line_end` are 1-based at the version parsed.
 
-Base entries come from the **merge base** (`Snapshot.merge_base_sha`), never from the base branch tip, so changes on the base branch after the PR branched are invisible to the run (ARCH-05). They are the classification population. Head entries are used by the policy guard and to detect entries the PR itself changed: a base entry whose id is absent at head, in a file the PR modified, is `edited_in_pr`; it is still classified but never repaired, and the comment says "edited in this PR".
+Base entries come from the **merge base** (`Snapshot.merge_base_sha`), never from the base branch tip, so changes on the base branch after the PR branched are invisible to the run (ARCH-05). They are the classification population, except for unprotected entries the PR itself edited (below). Head entries are used by the policy guard and to detect entries the PR itself changed: a base entry whose id is absent at head, in a file the PR modified, is `edited_in_pr`. A head entry whose id is absent at the merge base, in a file the PR modified, is a **new head entry** (added or reworded text).
+
+### 2.1 Entries the PR edited (follow-through, C2)
+
+Every `edited_in_pr` base entry falls into exactly one of three classes. None of them is ever repaired (R2).
+
+| Class | Condition | Classified by the model? | Final verdict | Comment section |
+|---|---|---|---|---|
+| Protected policy modification | `entry.protected` | **Yes** (the default-branch policy still applies; the code may violate it, `POLICY_CONFLICT`) | normal fusion (§7); the structural guard reports `modified` or `deleted` (§3.2) | "Protected rules changed in this PR" |
+| Verified repair | unprotected, and a new head entry in the same file with the same `kind` and `heading_path` has text equal to `deterministic_repair(entry).repaired` (§6.1, computed from **this run's** evidence) | No | `VALID`, source `deterministic`, reason `REPAIRED_IN_PR`, cited = the substitutions' evidence ids, `needs_human_review=false` | "Repaired in this PR (verified from evidence)" |
+| Unresolved change | unprotected, not a verified repair | No (its merge-base text no longer exists at head) | `INSUFFICIENT_EVIDENCE`, source `not_evaluated`, reason `EDITED_IN_PR`, `needs_human_review=false` | "Changed in this PR" |
+
+The new head entry consumed by a verified repair gets no verdict of its own. Every other new head entry (the replacement text of an unresolved change, or a brand-new entry) is checked against head facts: evidence is collected for it (§5.2) and each of its `path`, `script`, `version` and `dependency` tokens must hold at head (`PATH_EXISTS` head `exists`; `SCRIPT_EXISTS` head `defined`; `VERSION_DECLARED` head value equal to the token at the token's precision, or `undeclared`/`n/a`; `DEPENDENCY_DECLARED` head `present`). A failing token makes the head entry a finding: `STALE_FACT`, source `deterministic`, reason `HEAD_FACT_MISSING`, cited = the failing evidence ids, `needs_human_review=true`, never repaired. A passing head entry gets no verdict. Semantic correctness of PR-authored wording is not model-checked in P0 (README honest limits).
+
+At most 20 new head entries per run are checked (file order); others are counted in the comment as "not checked". Evidence for new head entries is never sent to the model.
+
+So after a human merges a code-built repair, the follow-up run reports the repaired entries as `REPAIRED_IN_PR`, not as stale; a hand edit that still names a missing path is a `HEAD_FACT_MISSING` finding; a protected rule edited in the PR still fails `policy-guard`.
 
 ## 3. Normative detection, policy and guard
 
@@ -85,7 +101,17 @@ Compares protected merge-base entries with head entries. Findings (`GuardFinding
 | `context` | Any entry added, modified or removed in the same section (same merge-base `heading_path`) as a protected entry | "entry added in same section" |
 | `context` | Any changed line within 3 lines above or below the protected entry (mapped to head by the exact-block rule of §6.3) | "change within 3 lines" |
 
-The guard is structural: it detects edits to and around a protected entry, not a semantic contradiction elsewhere in the file. That case relies on the `POLICY_CONFLICT` label. The guard runs in EXTRACTING for every run, including oversized change sets (AGENT_STATE_MACHINE §4.4).
+The guard is structural: it detects edits to and around a protected entry, not a semantic contradiction elsewhere in the file. That case relies on the `POLICY_CONFLICT` label. The guard runs in EXTRACTING for every run, including oversized change sets (AGENT_STATE_MACHINE §4.4). Signature: `guard_findings(base_entries, head_entries, rules, *, base_texts, head_texts)`; line changes come from `difflib.SequenceMatcher` over the merge-base and head file lines.
+
+**Causes.** Each `context` finding of the last two rows records `cause_entry_ids`: the ids of the non-protected entries whose change produced it (head ids of added or reworded entries, merge-base ids of removed ones). A changed line that belongs to no entry (blank line, heading, text between entries) is recorded as `line:<head line number>`. `deleted`, `modified` and heading-path `context` findings have empty `cause_entry_ids`.
+
+**Exemption for proven deterministic repairs (C3).** In PLANNING, after evidence exists, a finding is dropped from `PlanOutput.effective_guard_findings` only if **all** hold:
+
+1. `change == "context"` and `cause_entry_ids` is non-empty;
+2. every cause id is the `base_entry_id` or `head_entry_id` of a `VerifiedRepair` of this run (§2.1): an unprotected, non-normative merge-base entry whose head text equals `deterministic_repair(entry).repaired` byte for byte, computed by `build_substitution_repair()` from this run's evidence and passing R2 to R10;
+3. no cause id is a `line:<n>` sentinel.
+
+Nothing else is exempt: heading-path changes, `deleted`, `modified`, added or removed entries that are not one side of a verified pair, an extra word next to a substitution, and inserted or deleted lines all keep failing the guard. Exempted findings appear in the decision record with the verified pair. The trust comes from re-deriving the text in code, not from who authored the commit. On the oversized path (T4) there is no evidence, so nothing is exempt.
 
 ## 4. Snapshot bounds
 
@@ -112,12 +138,12 @@ From the entry text, in this order, deduplicated by `(kind, value)`, max 12 toke
 
 ### 5.2 Evidence checks (`analysis/evidence.py`)
 
-Each check yields one `Evidence` row with `base_value` (merge base) and `head_value`. Evidence ids `E1..En` are assigned after all checks in order of (entry order, token order, kind order), so they are deterministic and identical across runs over the same repository state.
+Each check yields one `Evidence` row with `base_value` (merge base) and `head_value`. Evidence ids `E1..En` are assigned after all checks in order of (entry order, token order, kind order), so they are deterministic and identical across runs over the same repository state. Merge-base entries come first (including unprotected `edited_in_pr` entries, which need evidence for the verified-repair check of §2.1); new head entries (§2.1) follow with ids continuing the sequence, so base-entry ids never shift. Only rows of `EvidenceBundle.evaluated_entry_ids` (model-eligible base entries) enter a model payload.
 
 | Kind | Check | Values |
 |---|---|---|
 | `PATH_EXISTS` | Token resolved against repo root and against the instruction file's directory; exists if either is a blob or a directory prefix in the tree | `exists` / `missing` |
-| `PATH_RENAMED` | A changed file is `renamed` with `previous_path` equal to the resolved token; or the token is a directory and every changed file under it is renamed to the same new directory prefix: **one** row for the directory, detail "N files moved to new/dir". Mixed targets: no row | base `old/path`, head `new/path`, detail "renamed to new/path" |
+| `PATH_RENAMED` | A changed file is `renamed` with `previous_path` equal to the resolved token; or the token is a directory, every changed file under it is renamed to the same new directory prefix, **and no regular blob remains under the old prefix at head**: **one** row for the directory, detail "N files moved to new/dir". Mixed targets or a partial move (files left behind): no row | base `old/path`, head `new/path`, detail "renamed to new/path" |
 | `SCRIPT_EXISTS` | package.json `scripts` keys (root and workspace packages listed in root `workspaces`), Makefile targets (`^([A-Za-z0-9_.-]+):` not starting with `.`), justfile recipes, `[project.scripts]` and `[tool.poetry.scripts]` keys | `defined` / `undefined` |
 | `SCRIPT_RENAMED` | package.json only: the script is defined at merge base and undefined at head, and exactly one script name absent at merge base exists at head in the same package.json with a byte-identical command string | base old name, head new name, detail "renamed to <new>" |
 | `VERSION_DECLARED` | node: `.nvmrc`, `.node-version`, package.json `engines.node`; python: `.python-version`, pyproject `requires-python`; go: `go.mod` `go` directive; others: `n/a` | declared value or `undeclared` |
@@ -135,15 +161,26 @@ All file reads go through `ForgePort.read_file` / `list_tree` with an in-run cac
 
 ### 5.4 Replacement values (the only text a repair may introduce)
 
-`replacement_value(evidence, token) -> str | None`. A token has a replacement only from `changed=true` evidence of these kinds:
+`replacement_value(evidence, token) -> str | None`. A token has a replacement only from `changed=true` evidence of these kinds, and **only if the entry asserted the merge-base fact** (C4):
 
-| Evidence | Token kind | Replacement |
-|---|---|---|
-| `PATH_RENAMED` | `path` | `head_value`. If the token resolved against the instruction file's directory, the target expressed relative to that directory (none if it is outside it). The token's own leading `./` and trailing `/` are preserved. |
-| `SCRIPT_RENAMED` | `script` | `head_value` (the new script name). |
-| `VERSION_DECLARED` | `version` | `head_value` with a leading `v` stripped, only if it matches `^\d+(\.\d+){0,2}$` (ranges such as `>=20` give none), truncated to the number of components in the original version text. |
+| Evidence | Token kind | Assertion required (else no replacement) | Replacement |
+|---|---|---|---|
+| `PATH_RENAMED` | `path` (file or directory) | The token's `PATH_EXISTS` row is base `exists`, head `missing` (a file recreated at the old path, or a directory with files left behind, is not stale and has no replacement) | `head_value`. If the token resolved against the instruction file's directory, the target expressed relative to that directory (none if it is outside it). The token's own leading `./` and trailing `/` are preserved. |
+| `SCRIPT_RENAMED` | `script` | Implied by the row (defined at merge base, undefined at head) | `head_value` (the new script name). |
+| `VERSION_DECLARED` | `version` | `base_value` (leading `v` stripped) matches `^\d+(\.\d+){0,2}$` and its first *k* components equal the token's *k* components (*k* = components written in the entry). "Do not use Node 16 features" with `.nvmrc` 18 -> 20 asserts nothing about 18: no replacement. A base range (`>=18`) or `undeclared` gives none | `head_value` with a leading `v` stripped, only if it matches `^\d+(\.\d+){0,2}$` (ranges such as `>=20` give none), truncated to *k* components. |
 
 Everything else (`PATH_EXISTS` missing without rename, `SCRIPT_EXISTS` undefined without rename, `DEPENDENCY_DECLARED`, `SYMBOL_PRESENT`, `FILE_TOUCHED`) has no replacement.
+
+### 5.5 Deterministic stale set (one definition, used by §2.1, §3.2, §6.1, §7 and AGENT_STATE_MACHINE §4.2)
+
+`deterministic_stale_tokens(entry, evidence) -> set[str]` = every claim token of the entry that has **staleness evidence**:
+
+- `PATH_EXISTS` base `exists`, head `missing` (with or without a rename);
+- `SCRIPT_EXISTS` base `defined`, head `undefined` (with or without a rename);
+- `DEPENDENCY_DECLARED` base `present`, head `absent`;
+- `VERSION_DECLARED` changed **and** the token asserted the base value (§5.4 rule).
+
+`FILE_TOUCHED` and `SYMBOL_PRESENT` are never staleness evidence (they only gate the model call, AGENT_STATE_MACHINE §4.1). Every token with a replacement (§5.4) is in this set by construction; the converse does not hold (a deleted path has no replacement).
 
 ## 6. Repairs (`pipeline/repair.py`, `policy/repair_validator.py`)
 
@@ -156,23 +193,26 @@ def build_substitution_repair(entry: Entry, stale_tokens: set[str],
                               evidence: Sequence[Evidence], tokens: Sequence[ClaimTokenWithSpans]) -> Repair | None
 ```
 
-1. Stale set `S` = model `stale_tokens` (already filtered to this entry's claim tokens) plus every `path`/`script`/`version` token of the entry that has a replacement (§5.4).
-2. If `S` is empty, or any token in `S` has no replacement, return `None` (the entry becomes a finding with `NO_DETERMINISTIC_REPAIR` and a human-review recommendation).
+0. If `entry.protected`, `entry.normative` or `entry.edited_in_pr`, return `None` (R2; the fusion row decides the reason).
+1. Stale set `S` = model `stale_tokens` (already filtered to this entry's claim tokens; a `command` token is replaced by the `script` tokens derived from it in §5.1, and kept as itself if it derives none) **plus `deterministic_stale_tokens(entry, evidence)` (§5.5)**. A token that code proves stale is therefore in `S` even when the model did not list it.
+2. If `S` is empty, or any token in `S` has no replacement (§5.4), return `None` (the entry becomes a finding with `NO_DETERMINISTIC_REPAIR` and a human-review recommendation). A partially stale entry (one token renamed, another deleted) is never reported as repaired.
 3. Replace every recorded span of each token in `S` with its replacement, right to left. Nothing outside those spans changes.
 4. Return `Repair(original=entry.text, repaired=..., substitutions=[Substitution(old, new, evidence_id), ...])`.
+
+`deterministic_repair(entry)` means `build_substitution_repair(entry, set(), evidence, tokens)` followed by R2 to R10 (R1 is skipped because no label exists); it is `None` if either fails. It is the single function behind the model-unavailable path (§7, AGENT_STATE_MACHINE §4.2), verified repairs (§2.1) and the guard exemption (§3.2).
 
 `SUPERSEDED_DECISION` and `POLICY_CONFLICT` never reach the builder: they are findings with a human-review recommendation, no edit.
 
 ### 6.2 Validator (R1..R10)
 
-A repair is accepted only if **all** rules pass. Failures are recorded as rule ids; a rejected repair is reported (decision record and comment note), never applied.
+A repair is accepted only if **all** rules pass. Failures are recorded as rule ids; a rejected repair is reported (decision record and comment note), never applied. Signature: `validate_repair(entry: Entry, repair: Repair, evidence: Sequence[Evidence], label: Label | None) -> RepairValidation` (`label=None` skips R1, used by `deterministic_repair`).
 
 | Rule | Check |
 |---|---|
 | R1 Label | Final label is `STALE_FACT`. |
-| R2 Not protected | `entry.protected` is false and the entry is not `edited_in_pr`. |
+| R2 Not protected | `entry.protected` is false, `entry.normative` is false (§3.1; PRD F8: protected **and** normative entries are never auto-edited) and the entry is not `edited_in_pr`. |
 | R3 Normative preservation | Every normative token (§3.1 regexes) in the original is present in the repair, same count or more. |
-| R4 Grounding | Every claim token (§5.1) of kinds `path`, `script`, `version` in the repair but not in the original is a head fact: path exists in the head tree, script defined at head, version equals the head-declared value. |
+| R4 Grounding | Every claim token (§5.1) of kinds `path`, `script`, `version` in the repair but not in the original is a head fact: path exists in the head tree, script defined at head, version equals the head-declared value. Checked from the `head_value` of the substitution's evidence (a replacement value is a head fact by construction), so PLANNING stays pure. |
 | R5 No new links or markup | Repair contains no `://`, no `www.`, no new `<` tag or comment, no `](`, no `@` followed by a word character, unless the identical substring exists in the original. |
 | R6 Size | Same line count as the original; `len(repaired) <= len(original) + 200`. Whole-entry deletion is not a repair. |
 | R7 Shape | Same entry kind; a bullet keeps its marker and indentation; a code block keeps its fences and info string. |
@@ -192,29 +232,38 @@ The verifier labels each flagged entry without seeing the classifier's label (MO
 
 | Classifier label | Verifier | Deterministic | Final label | source / reason | Repair | Human review |
 |---|---|---|---|---|---|---|
+| (not sent to the model: unprotected `edited_in_pr`, §2.1) | | head text equals `deterministic_repair(entry).repaired` | VALID | `deterministic` / `REPAIRED_IN_PR` | | |
+| (not sent to the model: unprotected `edited_in_pr`, §2.1) | | otherwise | INSUFFICIENT_EVIDENCE | `not_evaluated` / `EDITED_IN_PR` | | |
+| (new head entry, §2.1) | | a token fails its head fact | STALE_FACT (verdict on the head entry id) | `deterministic` / `HEAD_FACT_MISSING` | never | yes |
 | (model not called, T6) | | no changed evidence | VALID | `deterministic` / `NO_CHANGED_EVIDENCE` | | |
 | VALID | not asked | any | VALID | `classifier_valid` / `CLASSIFIER_VALID`; note if `DETERMINISTIC_PATH_MISSING` | | |
 | INSUFFICIENT_EVIDENCE | not asked | | INSUFFICIENT_EVIDENCE | `classifier_valid` / `AGREED` | | |
 | any non-VALID | | a cited id missing | INSUFFICIENT_EVIDENCE | `downgraded` / `CITED_EVIDENCE_MISSING` | | |
 | any flagged | disagrees | | INSUFFICIENT_EVIDENCE | `downgraded` / `VERIFIER_DISAGREED` | | |
 | STALE_FACT / SUPERSEDED_DECISION on a protected entry | | | INSUFFICIENT_EVIDENCE | `downgraded` / `PROTECTED_ENTRY` | | yes (policy owners) |
+| STALE_FACT on an unprotected normative entry | agrees | | STALE_FACT | `classifier+verifier` / `NORMATIVE_ENTRY` | never | yes |
 | STALE_FACT | agrees | builder returns a repair that passes R1..R10 | STALE_FACT | `classifier+verifier` / `AGREED` | yes | |
 | STALE_FACT | agrees | builder returns `None` | STALE_FACT | `classifier+verifier` / `NO_DETERMINISTIC_REPAIR` | | yes |
 | STALE_FACT | agrees | validator fails | STALE_FACT | `classifier+verifier` / `REPAIR_INVALID` | | yes |
 | SUPERSEDED_DECISION | agrees | | SUPERSEDED_DECISION | `classifier+verifier` / `AGREED` | never | yes |
 | POLICY_CONFLICT | agrees | | POLICY_CONFLICT | `classifier+verifier` / `AGREED` | never | yes (sets `policy-guard=failure`) |
-| (classifier or verifier unavailable) | | all changed tokens replaceable | STALE_FACT | `deterministic` / `DETERMINISTIC_REPAIR` | yes | |
+| (classifier or verifier unavailable) | | `deterministic_repair(entry)` is not `None` (§6.1: unprotected, non-normative, not edited, `deterministic_stale_tokens` non-empty and all replaceable, R2..R10 pass) | STALE_FACT | `deterministic` / `DETERMINISTIC_REPAIR` | yes | |
 | (classifier unavailable) | | otherwise | INSUFFICIENT_EVIDENCE | `downgraded` / degraded reason | | |
 | (no verdict returned) | | | INSUFFICIENT_EVIDENCE | `downgraded` / `SCHEMA_INVALID` | | |
 | (not evaluated, beyond cap) | | | not reported as a label; counted as `ENTRY_CAP` | | | |
 
 The verifier is asked about every `STALE_FACT`, `SUPERSEDED_DECISION` and `POLICY_CONFLICT` verdict, in batches of at most 12. Degraded rows follow AGENT_STATE_MACHINE §4.2 and §4.3.
 
+PLANNING also computes `PlanOutput.verified_repairs` (§2.1) and `PlanOutput.effective_guard_findings` (§3.2 exemption) and records exempted findings in the decision record.
+
 ## 8. Identifiers, idempotency keys and names
 
 - `job_key = sha256(f"{repo}|pull_request|{pr_number}|{head_sha}").hexdigest()[:16]`. Unique together with `attempt_no` (AGENT_STATE_MACHINE §1.3).
 - `job_id` (also the run id) = `f"run_{int(time.time()*1000):013d}_{secrets.token_hex(4)}"` (time-sortable). It never enters a model payload.
-- `idempotency_key = sha256(f"{job_key}|{action_type}|{target}").hexdigest()[:24]`, attempt-independent, where `target` is: branch name (`create_repair_branch`); `head->base` (`open_pull_request`); `pr:<n>:summary` (`upsert_comment`); `sha:context` (`set_status`).
+- Idempotency keys (C1). Two families, because creation must never repeat while mutable targets must always end at the latest attempt's value:
+  - **Create-once** (`create_repair_branch`, `open_pull_request`): `sha256(f"{job_key}|{action_type}|{target}").hexdigest()[:24]`, attempt-independent; `target` = branch name, or `head->base`. A rerun skips them as `skipped_duplicate` (or reconciles them, AGENT_STATE_MACHINE §6). This is the strict duplicate prevention for branches and repair PRs.
+  - **Mutable** (`upsert_comment`, `set_status`): `sha256(f"{job_key}|a{attempt_no}|{action_type}|{target}|{content_id}").hexdigest()[:24]`; `target` = `pr:<n>:summary` or `sha:context`; `content_id` = `sha256(f"{state}|{description}")[:12]` for a status, `sha256(body_without_footer)[:12]` for the comment, where the footer is the final line starting `Posted by ContextProof Agent (automation)` (it carries the volatile run id, cost and audit anchor).
+  - Consequences. Within one attempt, re-composing the same content after a retry or restart gives the same key, so it is skipped or reconciled. Different content in the same attempt (for example the best-effort `error` after a partial REPORTING success, AGENT_STATE_MACHINE §4.5) gives a new key and executes. A new attempt always gives new keys, so it overwrites whatever an earlier attempt left, including restoring `success` after an intervening `error` (A -> B -> A). Inside one attempt A -> B -> A cannot occur: `FAILED` is terminal and REPORTING inputs are checkpoints. Forge writes for mutable targets are last-write-wins, so the extra writes are harmless.
 - Repair branch: `contextproof/repair/pr-<n>-<head_sha[:7]>`.
 - Existing repair PR: at the start of ACTING the stage calls `find_open_prs_by_head_prefix(repo, f"contextproof/repair/pr-{n}-")`. If any is open, the repair proposals are not executed: each gets `skipped_duplicate` with detail `EXISTING_REPAIR_PR` and `forge_ref` = that PR URL, and the comment links it. One open repair PR per source PR.
 - Branch integrity: `open_pull_request` is refused with `BRANCH_TAMPERED` unless the branch ref still points at this run's commit (API_CONTRACTS §3.2).
@@ -260,6 +309,7 @@ Comment body:
 | <code_span(...)> | ... | SUPERSEDED_DECISION | ... | needs human review |
 
 <policy guard section, only if findings or dangling rules>
+<edited in this PR, only if any (§2.1): "Repaired in this PR (verified from evidence)", "Changed in this PR" (with HEAD_FACT_MISSING findings), "Protected rules changed in this PR">
 <notes: existing repair PR link; repairs rejected by the validator with rule ids; entries beyond cap; deterministic notes;
  "verifier not independent"; ignored embedded instructions count; "policy.yml changed in this PR"; "fork PR: no repair branch opened";
  degraded reason>
@@ -271,7 +321,7 @@ Posted by ContextProof Agent (automation) · run `<run_id>` attempt <n> · <mode
 - `audit:` is the first 12 hex chars of the `hash` of the run's latest audit event at composition time; the repair PR body carries the same kind of anchor taken when it is composed. `contextproof audit verify` checks that each anchor occurs in the chain.
 - Decision record (also written as the `plan.decisions` audit event and shown in the dashboard): entries considered and dropped (cap), repairs built and rejected (rule ids), actions proposed and refused (gateway check). The comment shows at least the rejected repairs and refused actions.
 
-Statuses. One rule: `success` only when analysis completed. Findings = final `STALE_FACT` or `SUPERSEDED_DECISION`.
+Statuses. One rule: `success` only when analysis completed. Findings = final `STALE_FACT` or `SUPERSEDED_DECISION` (including `HEAD_FACT_MISSING`; never `REPAIRED_IN_PR` or `EDITED_IN_PR`, which are not stale). `policy-guard` is computed from `PlanOutput.effective_guard_findings` when PLANNING ran, otherwise (T4) from `ExtractOutput.guard_findings`. With verified repairs and no findings, `memory=success` "no stale entries; 3 repaired in this PR".
 
 | Context | State | When | Description example |
 |---|---|---|---|
@@ -325,7 +375,7 @@ async def run_git(args: Sequence[str], *, repo_dir: Path, input: bytes | None = 
 ```
 
 - Started with `asyncio.create_subprocess_exec("git", "-C", repo_dir, *GIT_C_FLAGS, *args, env=GIT_ENV, ...)`, never a shell, never `subprocess.run`. `communicate()` runs under `asyncio.wait_for(timeout_s)`; on timeout or cancellation the child is killed (`proc.kill()`) and reaped (`await proc.wait()`) before the exception propagates. A slow git therefore cannot block the event loop or delay the kill switch.
-- Each call is a cancellable child task when made inside a stage (`InFlightRegistry.run("git", ...)`).
+- Each call is a cancellable child task when made inside a stage (`InFlightRegistry.run("git", ...)`). A call made while already inside a registered child (for example inside the gateway's `forge_write` child for `create_repair_branch`) is not registered again: `InFlightRegistry.run` detects the enclosing child through a `contextvars.ContextVar` and awaits directly; cancelling the outer child already kills and reaps the process.
 - `GIT_ENV` = a minimal environment (`PATH`, `LANG=C`) plus `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0`, `GIT_AUTHOR_NAME=ContextProof Agent`, `GIT_AUTHOR_EMAIL=agent@contextproof.invalid`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` the same. The demo builder adds fixed `GIT_AUTHOR_DATE`/`GIT_COMMITTER_DATE` so shas, and therefore replay request hashes, are reproducible.
 - `GIT_C_FLAGS` = `-c core.hooksPath=/dev/null -c commit.gpgsign=false -c core.fsmonitor=false -c core.quotePath=false`.
 - `DIFF_FLAGS` = `--no-ext-diff --no-textconv --no-color --diff-algorithm=myers --src-prefix=a/ --dst-prefix=b/`.
@@ -351,3 +401,4 @@ async def run_git(args: Sequence[str], *, repo_dir: Path, input: bytes | None = 
 |---|---|
 | 2026-11-28 | Revision 1: clarifications from story writing folded in. |
 | 2026-11-28 | Revision 2 (REMEDIATION_REGISTER): merge base for base-side content; regular blobs only; policy from default branch tip; structural guard with `context` findings and dangling rules; `SCRIPT_RENAMED`; package.json-only `DEPENDENCY_DECLARED`; models output `stale_tokens`, code builds repairs; R9, R10; `create_repair_branch` replaces branch plus file writes; code-span rendering; status rules; `run_git()` isolation and plumbing commits; async git; attempts and rerun; grace 1,500 ms. Removed from P0: push triggers, fork suggested patches, leases, decision rewrites, worktrees, table-row entries, relevance scoring, replay command, `notify_owners`. |
+| 2026-11-28 | Gate S0 conditions (docs/review/S0_CONDITIONS_RESOLUTION.md): C1 two idempotency-key families (§8); C2 edited-entry classes, verified repairs and head-fact checks (§2.1, §7, §11); C3 guard causes and exemption for code-proven repairs (§3.2); C4 assertion rule for replacements, partial directory moves, deterministic stale set, normative entries never edited (§5.2, §5.4, §5.5, §6.1, R2); `validate_repair` takes a `Repair` (§6.2); nested child registration (§14.1). |

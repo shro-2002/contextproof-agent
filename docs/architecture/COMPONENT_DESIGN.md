@@ -18,14 +18,14 @@ One section per component: public interface, collaborators, failure behaviour, o
 ## C3. Webhook ingress (`server/webhook.py`) - WP-15
 
 - Reads the raw body (max 5 MB) before JSON parsing; verifies `sha256=` HMAC with `hmac.compare_digest`. **No DB write before the signature is valid**: 400, 401 and 413 are counted in memory and logged to stderr at most once per 10 s.
-- Event filter: `pull_request` with actions {`opened`, `synchronize`, `reopened`, `ready_for_review`}; draft PRs are processed like others. Ignored (204, delivery recorded `ignored`): every other event and action, all `push` events (push triggers are deferred), and any PR whose `pull_request.head.ref` starts with `contextproof/` (the agent's own repair PRs).
+- Event filter: `pull_request` with actions {`opened`, `synchronize`, `reopened`, `ready_for_review`}; draft PRs are processed like others. Ignored (204, delivery recorded `ignored`): every other event and action, all `push` events (push triggers are deferred), and the agent's own repair PRs: `pull_request.head.repo.full_name` equals `repository.full_name` **and** `pull_request.head.ref` matches `^contextproof/repair/pr-[0-9]{1,8}-[0-9a-f]{7}$`. Any other PR, including a fork or a same-repo branch merely named `contextproof/...`, is processed normally, so naming a branch cannot evade `policy-guard` (the gateway still refuses `open_pull_request` when the trigger head ref starts with `contextproof/`).
 - Builds `Trigger` with strict validation (sha regex, repo regex). Repo not in allowlist -> 403, recorded `rejected` with `payload_json = "{}"`.
 - Calls `JobStore.create_or_get`; returns 202 within 200 ms (no network calls in the request path).
 - Emits `delivery.received`.
 
 ## C4. Worker and state machine (`runtime/*`) - WP-11
 
-- `Worker(db, stages, killswitch, clock)`: `async run_forever(stop_event)`, `async run_once() -> bool`. One job at a time; no leases or heartbeats.
+- `Worker(db, stages, killswitch, clock, context_for: Callable[[Job], RunContext])` (`context_for` built by `runtime/wiring.py`); `async recover_on_startup() -> int`; `async run_forever(stop_event)`, `async run_once() -> bool`. One job at a time; no leases or heartbeats.
 - `Stage` protocol: `name: str`, `async run(ctx: RunContext) -> BaseModel`. `RunContext` exposes trigger, settings, previous stage outputs (typed accessors), audit logger, forge, providers, gateway, inflight registry, `verifier_independent`.
 - `RetryPolicy.classify(exc) -> Literal["retry","fail","degrade","halt"]` and `delay(attempt, retry_after)`. `ActionCancelled` and `KillSwitchEngaged` map to `halt` (T19).
 - `resume_on_startup()`: every non-terminal job is runnable from its last checkpoint (AGENT_STATE_MACHINE §6).
@@ -67,16 +67,18 @@ One section per component: public interface, collaborators, failure behaviour, o
 - `load_policy(text: str | None) -> PolicyLoadResult` (pure; `yaml.safe_load`; text from the default branch tip).
 - `mark_entries(entries, rules) -> list[Entry]` (sets `protected`, `policy_rule_id`).
 - `dangling_rules(rules, default_branch_entries) -> tuple[str, ...]`.
-- `guard_findings(base_entries, head_entries, rules, head_texts) -> list[GuardFinding]`: `deleted`, `modified`, `context` (LLD §3.2).
-- `validate_repair(entry, repair, evidence, head_facts) -> RepairValidation` (R1..R10, LLD §6.2).
+- `guard_findings(base_entries, head_entries, rules, *, base_texts, head_texts) -> list[GuardFinding]`: `deleted`, `modified`, `context` with `cause_entry_ids` (LLD §3.2). The exemption for code-proven repairs is applied in PLANNING (WP-06), not here.
+- `validate_repair(entry, repair: Repair, evidence, label: Label | None) -> RepairValidation` (R1..R10, LLD §6.2; R4 from evidence head values, no tree access).
 
 ## C10. Action gateway, in-flight registry, reconciliation (`actions/*`) - WP-09 (registry), WP-10 (gateway)
 
 - `ActionGateway(forge, action_store, control_store, audit, settings, inflight)`; `execute(run_id, proposal)` per API_CONTRACTS §3.1, including the `sent` flag, truthful cancellation statuses and per-action reconciliation (`actions/reconcile.py`, AGENT_STATE_MACHINE §6).
 - `InFlightRegistry` (ADR-019):
-  - `async run(kind: str, coro: Coroutine[Any, Any, T]) -> T`: creates a **child** task with `asyncio.create_task`, registers it, and awaits it. If the child was cancelled by the registry, the awaiting caller receives `ActionCancelled(kind, generation)`, never a raw `CancelledError`. The child is deregistered in `finally` **before** any clean-up runs, so clean-up writes cannot be cancelled by a later `cancel_all`.
+  - `async run(kind: Literal["forge_write", "model", "git"], coro: Coroutine[Any, Any, T], *, label: str = "") -> T`: a call made inside an already registered child (`contextvars`) awaits directly without registering again (LLD §14.1). Otherwise it creates a **child** task with `asyncio.create_task`, registers it, and awaits it. If the child was cancelled by the registry, the awaiting caller receives `ActionCancelled(kind, generation)`, never a raw `CancelledError`. The child is deregistered in `finally` **before** any clean-up runs, so clean-up writes cannot be cancelled by a later `cancel_all`.
   - `cancel_all(generation: int) -> int`: cancels registered children only and returns the count. Idempotent per generation: it records the last generation it handled and returns 0 for a generation already handled. The worker task is never registered and never cancelled by the kill switch.
-- Kinds used: `forge_write` (gateway), `model` (classify and verify calls), `git` (LocalForge subprocesses).
+- Kinds used: `forge_write` (gateway), `model` (classify and verify calls), `git` (LocalForge subprocesses outside a gateway child).
+  - `cancel_all_for_shutdown() -> int`: cancels registered children with the shutdown reason; awaiters receive `ShutdownCancelled`; `control_state` and generations are untouched (AGENT_STATE_MACHINE §6).
+- `ActionGateway` reads the run's `Trigger` through `JobStore` (action params carry no repo) and, on a kill-switch cancellation, raises `KillSwitchEngaged` after recording the outcome (API_CONTRACTS §3.1 step 8).
 
 ## C11. Kill switch and control watcher (`control/*`) - WP-09
 
@@ -94,14 +96,14 @@ One section per component: public interface, collaborators, failure behaviour, o
 
 ## C13. Audit (`audit/*`) - WP-08
 
-- `AuditLog(db, secrets)`: `append_in(conn, actor, type, payload, run_id=None) -> AuditEvent` (inside a DB closure), `async append(...)`, `subscribe() -> asyncio.Queue` for SSE, `latest_hash(run_id) -> str` (anchor source).
+- `AuditLog(db, secrets)`: `append_in(conn, actor, type, payload, run_id=None) -> AuditEvent` (inside a DB closure), `async append(...)`, `subscribe() -> asyncio.Queue` for SSE, `async anchor(run_id) -> str` (first 12 hex of the run's latest event hash; WP-08).
 - `verify_chain(db, run_id) -> VerifyReport {ok, first_bad_seq, anchors_ok}` over the run's contiguous `seq` range; `verify_file(path) -> VerifyReport` line to line (DATA_ARCHITECTURE §5).
 - `export_trace(db, run_id, dir) -> Path` (contiguous range).
 
 ## C14. Dashboard (`server/dashboard.py`, `server/static/`) - WP-12
 
 - Served as `index.html` + `app.js` + `app.css`, same origin; header `Content-Security-Policy: default-src 'self'`; no inline script or style; no external JS/CSS (`test_dashboard_no_inline_script`).
-- Every route checks the `Host` header (`127.0.0.1:<port>` or `localhost:<port>`), else 403 `HOST_NOT_ALLOWED`.
+- Every dashboard and control route (`/`, static files, `/api/*`) checks the `Host` header (`127.0.0.1:<port>` or `localhost:<port>`), else 403 `HOST_NOT_ALLOWED`. The webhook and `/healthz` are not Host-checked (API_CONTRACTS §4).
 - Panels: control state with Kill and Resume buttons; live event log; current run stage timeline with pending actions and their grace countdown; final verdict table; actions with truthful outcome statuses; decision record (entries considered and dropped, repairs rejected with rule ids, actions refused with the check); cost so far (run and day); model label, "replay of <model>" for replayed calls.
 - Admin token: entered once and kept in `sessionStorage`; `contextproof demo run` serves the page with its session token pre-filled.
 - SSE reconnects automatically (`EventSource` default) and replays the last 200 events on connect.

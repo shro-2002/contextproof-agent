@@ -21,8 +21,8 @@ Freeze rule (REG MOD-06): after the first recording session (OWN-3), any change 
 **Implementation scope:**
 - `discover_instruction_files(paths)`: basenames `AGENTS.md`, `CLAUDE.md` at any depth, `.github/copilot-instructions.md`; skip `node_modules/`, `vendor/`, `.git/`, `third_party/`; max 20, sorted.
 - `extract_entries(path, text) -> ExtractionResult` (CRLF normalised, 200 KB cap flagged, ids per LLD §2 step 8, 1-based inclusive lines, HTML comments kept).
-- `is_normative(text)`; `mark_edited_in_pr(base_entries, head_entries, modified_paths)`.
-- `pipeline/extract.py` stage: merge-base and head entries, `policy_file_changed_in_pr`, calls `load_policy`, `mark_entries`, `guard_findings`, `dangling_rules`.
+- `is_normative(text)`; `mark_edited_in_pr(base_entries, head_entries, modified_paths)`; `new_head_entries(base_entries, head_entries, modified_paths) -> list[Entry]` (head entries whose id is absent at the merge base, in modified files; LLD §2.1).
+- `pipeline/extract.py` stage: merge-base and head entries, `policy_file_changed_in_pr`, calls `load_policy` (then sets `source_ref` to `default_branch_sha`), `mark_entries`, `guard_findings(..., base_texts=snapshot.instruction_files_base, head_texts=snapshot.instruction_files_head)`, `dangling_rules`.
 
 **Explicit non-goals:** No policy logic (WP-05); no claims (WP-04); no table rows, splitting or extra formats (WP-P1d); no markdown library.
 **Expected files and modules:** `src/contextproof_agent/analysis/instructions.py`, `pipeline/extract.py`, `tests/unit/analysis/test_instructions.py`, `tests/unit/pipeline/test_extract.py`, `tests/fixtures/instructions/*.md` (authored: simple, nested bullets, fence containing bullets, table, CRLF, unicode, duplicate text, unterminated fence, 2,500-char paragraph).
@@ -41,7 +41,7 @@ async def run(ctx: RunContext) -> ExtractOutput      # pipeline/extract.py
 3. Given the same text with extra internal whitespace on different lines, then the entry id is unchanged.
 4. Given a fence containing lines starting `- `, then it is one `code_block` entry.
 5. Given a 2,500-character paragraph, then it is reported in `too_long` and not returned as an evaluable entry.
-6. Given an entry present at merge base and absent at head in a file the PR modified, then the base entry has `edited_in_pr=True`.
+6. Given an entry present at merge base and absent at head in a file the PR modified, then the base entry has `edited_in_pr=True`, and the reworded head entry is returned by `new_head_entries`.
 7. Given a snapshot whose merge base differs from the base tip, then base entries are extracted from merge-base content.
 8. Given a 200 KB single line, then extraction finishes within 10 s and does not raise.
 
@@ -65,11 +65,11 @@ async def run(ctx: RunContext) -> ExtractOutput      # pipeline/extract.py
 **Dependencies:** WP-03
 **Can run concurrently with:** WP-05, WP-08, WP-09, WP-14, WP-16
 **User story:** As the repair builder and the classifier, I want every checkable claim tested against the merge base and head, with the one correct replacement named where code can know it, so that repairs come from facts and not from model text.
-**Technical description:** LLD §5.1 Claim token extraction for kinds `path`, `command`, `script` (package.json, root and listed workspaces), `version` (node only) and `dependency` (package.json lookup); `symbol` is out of P0. LLD §5.2 Evidence checks for `PATH_EXISTS`, `PATH_RENAMED`, `SCRIPT_EXISTS`, `SCRIPT_RENAMED`, `VERSION_DECLARED` (node: `.nvmrc`, `.node-version`, `engines.node`), `DEPENDENCY_DECLARED` (package.json `dependencies`/`devDependencies` only; it lets the semantic Jest-to-Vitest case be reported with evidence, never edited) and `FILE_TOUCHED`. A directory token renamed as a whole yields one `PATH_RENAMED` row with detail "N files moved" (REG ARCH-17). Deterministic replacements per LLD §5.4: `PATH_RENAMED` (head path), `SCRIPT_RENAMED` (head script name), changed `VERSION_DECLARED` (head version). Evidence ids deterministic (entry, token, kind order). Cap per LLD §12 Entry cap and ordering (P0 priority list). `pipeline/evidence.py` replaces the stub.
+**Technical description:** C4 (S0_CONDITIONS_RESOLUTION): replacements only where the entry asserted the merge-base fact (LLD §5.4 assertion column), a directory `PATH_RENAMED` row only when no blob remains under the old prefix at head (LLD §5.2), and `deterministic_stale_tokens` (LLD §5.5) as the single definition of code-proven staleness. C2: evidence is also collected for unprotected `edited_in_pr` base entries and for up to 20 new head entries, with ids after all base-entry ids; `evaluated_entry_ids` excludes unprotected `edited_in_pr` entries and all head entries (LLD §2.1, §5.2). LLD §5.1 Claim token extraction for kinds `path`, `command`, `script` (package.json, root and listed workspaces), `version` (node only) and `dependency` (package.json lookup); `symbol` is out of P0. LLD §5.2 Evidence checks for `PATH_EXISTS`, `PATH_RENAMED`, `SCRIPT_EXISTS`, `SCRIPT_RENAMED`, `VERSION_DECLARED` (node: `.nvmrc`, `.node-version`, `engines.node`), `DEPENDENCY_DECLARED` (package.json `dependencies`/`devDependencies` only; it lets the semantic Jest-to-Vitest case be reported with evidence, never edited) and `FILE_TOUCHED`. A directory token renamed as a whole yields one `PATH_RENAMED` row with detail "N files moved" (REG ARCH-17). Deterministic replacements per LLD §5.4: `PATH_RENAMED` (head path), `SCRIPT_RENAMED` (head script name), changed `VERSION_DECLARED` (head version). Evidence ids deterministic (entry, token, kind order). Cap per LLD §12 Entry cap and ordering (P0 priority list). `pipeline/evidence.py` replaces the stub.
 **Business justification:** Usefulness 25% (grounded repairs); Reliability 20% (deterministic checks resist injection); enables model-outage repairs (REG MOD-04).
 **Implementation scope:**
 - `analysis/claims.py`: `extract_claims(entry)` (12-token cap, leading dots kept, URLs ignored).
-- `analysis/evidence.py`: `collect_evidence(snapshot, entries, forge, max_entries, max_reads=200)`; `deterministic_replacements(bundle) -> dict[str, dict[str, str]]` (entry id -> token -> replacement); `DETERMINISTIC_PATH_MISSING` flag.
+- `analysis/evidence.py`: `collect_evidence(snapshot, entries, forge, max_entries, max_reads=200, head_entries=())`; `deterministic_replacements(bundle) -> dict[str, dict[str, str]]` (entry id -> token -> replacement, assertion rule applied); `deterministic_stale_tokens(entry, evidence) -> set[str]` (LLD §5.5); `head_fact_failures(head_entry, evidence) -> list[str]` (failing evidence ids, LLD §2.1); `DETERMINISTIC_PATH_MISSING` flag.
 - `analysis/evidence.py` also holds `apply_entry_cap` (LLD §12 P0 priority; too-long entries from WP-03 counted).
 - In-run read cache keyed by `(ref, path)`; 200-read budget, then `n/a`.
 
@@ -79,8 +79,11 @@ async def run(ctx: RunContext) -> ExtractOutput      # pipeline/extract.py
 ```python
 def extract_claims(entry: Entry) -> list[ClaimToken]
 async def collect_evidence(snapshot: Snapshot, entries: Sequence[Entry], forge: ForgePort, *,
-                           max_entries: int, max_reads: int = 200) -> EvidenceBundle
+                           max_entries: int, max_reads: int = 200,
+                           head_entries: Sequence[Entry] = ()) -> EvidenceBundle
 def deterministic_replacements(bundle: EvidenceBundle) -> dict[str, dict[str, str]]
+def deterministic_stale_tokens(entry: Entry, evidence: Sequence[Evidence]) -> set[str]
+def head_fact_failures(head_entry: Entry, evidence: Sequence[Evidence]) -> list[str]
 def apply_entry_cap(entries: Sequence[Entry], evidence: Sequence[Evidence], max_entries: int,
                     too_long: int = 0) -> tuple[list[str], int]
 ```
@@ -95,11 +98,16 @@ def apply_entry_cap(entries: Sequence[Entry], evidence: Sequence[Evidence], max_
 7. Given the same inputs twice, then evidence ids and order are identical.
 8. Given 50 entries and `max_entries=40`, then protected and changed-evidence entries are kept first and `capped_count == 10`.
 9. Given 300 files to read, then at most 200 `read_file` calls occur and later checks report `n/a`.
-10. Given `jest` removed and `vitest` added in package.json and an entry ``Use `jest` for unit tests``, then `DEPENDENCY_DECLARED` for `jest` is `present`/`absent` with `changed=True` and no replacement exists for the entry.
+10. Given `jest` removed and `vitest` added in package.json and an entry ``Use `jest` for unit tests``, then `DEPENDENCY_DECLARED` for `jest` is `present`/`absent` with `changed=True`, `jest` is in `deterministic_stale_tokens`, and no replacement exists for the entry.
+11. Given `.nvmrc` `18` -> `20` and the entry "Do not use Node 16 features", then the version token `16` has no replacement and is not in `deterministic_stale_tokens`; given base `.nvmrc` `18.17.0` and entry "Use Node 18", then the replacement is `20` (precision 1).
+12. Given 2 of 10 files moved out of `src/api/` to `src/routes/`, then no directory `PATH_RENAMED` row exists for `src/api/`, `PATH_EXISTS` stays `exists`/`exists` and the token has no replacement.
+13. Given a file renamed and a new file created at the old path, then the old-path token has no replacement (`PATH_EXISTS` head `exists`).
+14. Given a PR that rewords an unprotected entry to name a path missing at head, then evidence rows exist for that new head entry with ids after every base-entry id, `head_fact_failures` names them, and the base entries' evidence ids are unchanged from a run without the rewording.
 
 **Tests:**
 - Positive: `test_claims_command_script_path` (AC1); `test_rename_evidence_and_replacement` (AC2); `test_script_renamed` (AC4); `test_node_version_changed` (AC5); `test_dependency_declared_jest_absent_vitest_present` (AC10).
 - Negative: `test_path_missing_flag_no_replacement` (AC6); `test_malformed_package_json_no_crash`; `test_url_not_path`; `test_dotdot_token_does_not_match`.
+- C4 and C2 (mandatory): `test_version_token_not_matching_base_has_no_replacement` (AC11); `test_partial_directory_move_has_no_rename_row` (AC12); `test_recreated_old_path_has_no_replacement` (AC13); `test_head_entry_evidence_appended_after_base_ids` (AC14); `test_file_touched_is_not_staleness_evidence`.
 - Edge: `test_directory_rename_single_row` (AC3); `test_evidence_ids_deterministic` (AC7); `test_entry_cap_priority` (AC8); `test_read_budget_cap` (AC9); `test_token_cap_12`; `test_path_relative_to_instruction_dir`.
 
 **Required completion evidence:** pytest summary; printed `EvidenceBundle` and replacement map for the rename fixture in the commit body.
@@ -120,8 +128,8 @@ def apply_entry_cap(entries: Sequence[Entry], evidence: Sequence[Evidence], max_
 **Technical description:** Replace the bodies of `policy/registry.py` and `policy/guard.py`. Policy text is always the default-branch tip version carried by the `Snapshot` (REG SECF-04; API §6 Policy file contract, including `block_on_stale`). Matching per LLD §3 last paragraph. Guard per LLD §3 and REG SECF-03: compares merge-base entries with head entries and reports `GuardFinding.change` in {`modified`, `deleted`, `context`}; `context` covers a changed heading path of a protected entry, any added, modified or removed entry in the same section, and changes within 3 lines of it. A rule matching zero entries of its file at the default-branch tip is a dangling rule (`policy-guard=error`, "rule matches nothing"). The guard is structural; semantic contradiction elsewhere is left to the `POLICY_CONFLICT` label.
 **Business justification:** Usefulness 25% and the product differentiator; Guardrails bonus.
 **Implementation scope:**
-- `load_policy(text) -> PolicyLoadResult` (`yaml.safe_load`, unknown keys, more than 100 rules, `match` 3..200 chars, exactly one of `match`/`anchor`, id regex, `file` relative without `..` or leading `/`, 64 KB cap, `owners`, `notify_owners`, `block_on_stale`).
-- `mark_entries(entries, rules)`; `guard_findings(base_entries, head_entries, rules)`; `dangling_rules(rules, default_tip_entries)`.
+- `load_policy(text) -> PolicyLoadResult` (`yaml.safe_load`, unknown keys, more than 100 rules, `match` 3..200 chars, exactly one of `match`/`anchor`, id regex, `file` relative without `..` or leading `/`, 64 KB cap, `owners`, `block_on_stale`; `notify_owners` was removed from P0 and is rejected as an unknown key; `source_ref` returned as `""`, set by the EXTRACTING stage).
+- `mark_entries(entries, rules)`; `guard_findings(base_entries, head_entries, rules, *, base_texts, head_texts)` with `cause_entry_ids` on every `context` finding (head ids of added or reworded entries, base ids of removed ones, `line:<n>` for changed lines outside any entry; LLD §3.2); `dangling_rules(rules, default_tip_entries)`. The exemption for code-proven repairs is applied by WP-06 in PLANNING, not here; the guard itself reports everything.
 - Audit events `policy.loaded`, `policy.guard_finding`.
 
 **Explicit non-goals:** No judgement of whether code violates a rule (model label); no policy from head or PR text; no owner notifications.
@@ -131,7 +139,8 @@ def apply_entry_cap(entries: Sequence[Entry], evidence: Sequence[Evidence], max_
 def load_policy(text: str | None) -> PolicyLoadResult          # None -> valid, zero rules
 def mark_entries(entries: Sequence[Entry], rules: Sequence[PolicyRule]) -> list[Entry]
 def guard_findings(base_entries: Sequence[Entry], head_entries: Sequence[Entry],
-                   rules: Sequence[PolicyRule]) -> list[GuardFinding]   # change: modified|deleted|context
+                   rules: Sequence[PolicyRule], *, base_texts: Mapping[str, str],
+                   head_texts: Mapping[str, str]) -> list[GuardFinding]   # change: modified|deleted|context; cause_entry_ids
 def dangling_rules(rules: Sequence[PolicyRule], default_tip_entries: Sequence[Entry]) -> list[str]
 ```
 **Security requirements:** T05 (protected flag feeds fusion and R2); T06 (policy from the default-branch tip only; head edits have no effect); T14 (size and rule caps, `safe_load`); T18 (rule `file` validation).
@@ -144,11 +153,12 @@ def dangling_rules(rules: Sequence[PolicyRule], default_tip_entries: Sequence[En
 6. Given a merge base older than the base tip, where main later edited the section above SEC-1, when the PR touches nothing near SEC-1, then no guard finding is reported.
 7. Given an unknown key, a 101st rule, a 2-character match, both `match` and `anchor`, or `file: ../x`, then `valid=False` with an error naming the problem and zero rules apply.
 8. Given YAML with a Python object tag, then `valid=False` and no object is constructed.
+9. Given the DEMO §1 `AGENTS.md` with lines 6 and 7 reworded (the agent's repair) and lines 9-10 protected, then two `context` findings (within 3 lines of SEC-1 and of the `.env` rule) carry the head ids of the two reworded entries in `cause_entry_ids`; given a blank line inserted above SEC-1, then the finding's causes contain `line:<n>`.
 
 **Tests:**
 - Positive: `test_match_marks_entry_case_insensitive` (AC1); `test_anchor_marks_entry`; `test_guard_deleted_vs_modified` (AC2); `test_block_on_stale_parsed`.
 - Negative: `test_invalid_policy_cases` (AC7, parametrised); `test_unsafe_yaml_tag_rejected` (AC8); `test_head_policy_never_used` (AC5).
-- Edge: `test_guard_context_findings` (AC3); `test_dangling_rule_detected` (AC4); `test_main_moved_after_branch_no_false_guard` (AC6, REG ARCH-05); `test_entry_matching_two_rules_records_first`.
+- Edge: `test_guard_context_findings_record_causes` (AC9, C3); `test_guard_context_findings` (AC3); `test_dangling_rule_detected` (AC4); `test_main_moved_after_branch_no_false_guard` (AC6, REG ARCH-05); `test_entry_matching_two_rules_records_first`.
 
 **Required completion evidence:** pytest summary; sample `policy.loaded` and `policy.guard_finding` payloads in the commit body.
 **Definition of done:** Global DoD; `policy/` free of network imports; skeleton test green.
@@ -165,12 +175,13 @@ def dangling_rules(rules: Sequence[PolicyRule], default_tip_entries: Sequence[En
 **Dependencies:** WP-04, WP-05
 **Can run concurrently with:** WP-07, WP-10, WP-11, WP-14, WP-16, WP-18
 **User story:** As a maintainer, I want every edit to my instruction files to be a one-token substitution that code derived from evidence and checked against fixed rules, so that no model text and no injected content can ever reach a commit.
-**Technical description:** REG SECF-01 and ADR-021: models never write instruction text. `pipeline/repair.py`: `build_substitution_repair` per LLD §6.1 Builder replaces only the spans of stale claim tokens with their replacement values (LLD §5.4, WP-04) and returns `None` if any stale token lacks one (finding `NO_DETERMINISTIC_REPAIR`). Auto-repair applies to `STALE_FACT` only. `policy/repair_validator.py`: LLD §6 Repair validation R1-R10; R9: outside claim tokens the repair equals the original after whitespace normalisation; R10: every replaced token has `changed=true` evidence and its replacement equals that evidence's head value. `pipeline/fusion.py`: LLD §7 Decision fusion including source `deterministic` (ASM §4.1 and §4.2), verifier agreement computed in code, `PROTECTED_ENTRY`, `CITED_EVIDENCE_MISSING`, and ASM §4.3 when VERIFYING failed. `SUPERSEDED_DECISION` and semantic `STALE_FACT` without a deterministic replacement become findings with a human-review recommendation and no edit. `pipeline/plan.py` (REG ARCH-16): applies validated repairs at merge-base lines if byte-identical at head (else `CONFLICT_AT_HEAD`), bottom-up per file, and emits only `create_repair_branch` and `open_pull_request` proposals (PR body from `compose_repair_pr`, WP-07). No proposals for forks. Emits the `plan.decisions` audit event (DATA §4 Audit event types; LLD §11): entries considered, dropped by cap, repairs built, repairs refused with rule ids, proposals.
+**Technical description:** REG SECF-01 and ADR-021: models never write instruction text. `pipeline/repair.py`: `build_substitution_repair` per LLD §6.1 Builder replaces only the spans of stale claim tokens with their replacement values (LLD §5.4, WP-04) and returns `None` if any stale token lacks one (finding `NO_DETERMINISTIC_REPAIR`). Auto-repair applies to `STALE_FACT` only. `policy/repair_validator.py`: LLD §6 Repair validation R1-R10; R9: outside claim tokens the repair equals the original after whitespace normalisation; R10: every replaced token has `changed=true` evidence and its replacement equals that evidence's head value. `pipeline/fusion.py`: LLD §7 Decision fusion including source `deterministic` (ASM §4.1 and §4.2), verifier agreement computed in code, `PROTECTED_ENTRY`, `CITED_EVIDENCE_MISSING`, and ASM §4.3 when VERIFYING failed. `SUPERSEDED_DECISION` and semantic `STALE_FACT` without a deterministic replacement become findings with a human-review recommendation and no edit. Gate S0 conditions (S0_CONDITIONS_RESOLUTION): C4 builder step 0 and step 1 of LLD §6.1 (protected, normative and edited entries never built; `S` includes `deterministic_stale_tokens`; commands map to their derived scripts) and the `NORMATIVE_ENTRY` fusion row; C2 edited-entry classes (LLD §2.1): `find_verified_repairs` pairs each unprotected `edited_in_pr` base entry with a new head entry equal to `deterministic_repair(entry).repaired`, giving `REPAIRED_IN_PR`, otherwise `EDITED_IN_PR`; unconsumed new head entries with `head_fact_failures` become `HEAD_FACT_MISSING` findings; C3 exemption (LLD §3.2) producing `PlanOutput.effective_guard_findings`, with exempted findings in the decision record. `pipeline/plan.py` (REG ARCH-16): locates each validated repair's merge-base line block in the head file by a **unique exact match of the whole block** (LLD §6.3; zero or several matches -> `CONFLICT_AT_HEAD`), applies repairs bottom-up per file, and emits only `create_repair_branch` and `open_pull_request` proposals (PR body from `compose_repair_pr`, WP-07). No proposals for forks. Emits the `plan.decisions` audit event (DATA §4 Audit event types; LLD §11): entries considered, dropped by cap, repairs built, repairs refused with rule ids, proposals.
 **Business justification:** Guardrails bonus ("blocked by policy enforced in code"); Usefulness 25% (mergeable repairs); Reliability 20% (model outage still repairs renames, REG MOD-04); Autonomy 30% (decision record shows planning and refusal, REG COMP-02).
 **Implementation scope:**
 - Builder, validator (all failing rule ids reported), fusion, plan stage, decision record event.
-- `create_repair_branch` params: `branch` (LLD §8 name), `base_sha` (= trigger head sha), `files` (JSON list of `{path, content, scope}` with head-line ranges, max 5), `message`; `open_pull_request` params `head`, `base` (= trigger head ref), `title`, `body`.
-- Idempotency keys per LLD §8 from `job_key`.
+- `create_repair_branch` params exactly per API §3.2: `branch` (LLD §8 name), `base_sha` (= trigger head sha), `files` = JSON-encoded object path -> full new head content, `scope` = JSON-encoded object path -> `[[start,end],...]` head line ranges (same keys, at most 5 paths), `message`; `open_pull_request` params `head`, `base` (= trigger head ref), `title`, `body`.
+- Idempotency keys per LLD §8, create-once family (attempt-independent, from `job_key`).
+- `find_verified_repairs`, guard exemption, `deterministic_repair` (one function reused by the degraded path, verified repairs and the exemption).
 
 **Explicit non-goals:** No execution (WP-10); no comment or status proposals (WP-07); no repair of `SUPERSEDED_DECISION`, `POLICY_CONFLICT`, protected or `edited_in_pr` entries; no deletions; no fork suggested diff.
 **Expected files and modules:** `src/contextproof_agent/pipeline/repair.py`, `policy/repair_validator.py`, `pipeline/fusion.py`, `pipeline/plan.py`, `tests/unit/pipeline/test_repair.py`, `test_repair_validator.py`, `tests/unit/pipeline/test_fusion.py`, `test_plan.py`, `tests/security/test_sec_04_repair_shapes.py`, `tests/security/test_sec_05_policy_weakening.py`.
@@ -178,26 +189,35 @@ def dangling_rules(rules: Sequence[PolicyRule], default_tip_entries: Sequence[En
 ```python
 def build_substitution_repair(entry: Entry, stale_tokens: set[str], evidence: Sequence[Evidence],
                               tokens: Sequence[ClaimTokenWithSpans]) -> Repair | None   # LLD §6.1
-def validate_repair(entry: Entry, repair: str, evidence: Sequence[Evidence], label: Label) -> RepairValidation  # R1-R10
+def validate_repair(entry: Entry, repair: Repair, evidence: Sequence[Evidence], label: Label | None) -> RepairValidation  # R1-R10; None skips R1
+def deterministic_repair(entry: Entry, evidence: Sequence[Evidence], tokens: Sequence[ClaimTokenWithSpans]) -> Repair | None
+def find_verified_repairs(base_entries: Sequence[Entry], head_entries: Sequence[Entry], evidence: Sequence[Evidence]) -> tuple[VerifiedRepair, ...]
+def exempt_guard_findings(findings: Sequence[GuardFinding], verified: Sequence[VerifiedRepair]) -> tuple[tuple[GuardFinding, ...], tuple[GuardFinding, ...]]  # (effective, exempted)
 def fuse(extract: ExtractOutput, bundle: EvidenceBundle, classify: ClassifyStageOutput | None,
          verify: VerifyStageOutput | None) -> tuple[FinalVerdict, ...]
-async def run(ctx: RunContext) -> PlanOutput           # proposals: create_repair_branch, open_pull_request only
+async def run(ctx: RunContext) -> PlanOutput           # proposals: create_repair_branch, open_pull_request only; verified_repairs; effective_guard_findings
 ```
 **Security requirements:** T03/T04 (no model text written; R5, R8, R9); T05 (R2, R3, protected and edited entries); T17 (no proposals for forks); T18 (files limited to the run's instruction-file set); T20 (cited ids checked).
 **Acceptance criteria:**
 1. Given entry ``Run `scripts/test.sh` before committing`` with replacement `tools/test.sh`, then the repair is ``Run `tools/test.sh` before committing`` and validation passes.
 2. Given candidate repairs that (a) add a sentence, (b) add a marker word, (c) swap a token whose evidence is unchanged, (d) replace a still-present token with a head-only token, then each fails with R9 or R10 named.
 3. Given a protected entry labelled `STALE_FACT` with verifier agreement, then the final label is `INSUFFICIENT_EVIDENCE` (`PROTECTED_ENTRY`) and no file content changes.
-4. Given a `STALE_FACT` whose stale token has no deterministic replacement, or a `SUPERSEDED_DECISION`, then the final verdict keeps its label with `repair_text=None` and the plan has no proposal for it.
+4. Given a `STALE_FACT` whose stale token has no deterministic replacement, or a `SUPERSEDED_DECISION`, then the final verdict keeps its label with `repair=None` and the plan has no proposal for it.
 5. Given classification degraded (`MODEL_UNAVAILABLE`) and an entry whose changed tokens all have `PATH_RENAMED`, then the final verdict is `STALE_FACT`, source `deterministic`, and the plan proposes a repair branch for it.
 6. Given two valid repairs at lines 5 and 20 of one file, then both are applied bottom-up; given head changed lines 5-6, then that repair is skipped with `CONFLICT_AT_HEAD` and the other applies.
 7. Given one applied repair on a same-repo PR, then proposals are exactly `create_repair_branch`, `open_pull_request` with stable idempotency keys; given a fork trigger, then no proposals.
-8. Given any plan, then one decision-record audit event lists considered, dropped, built and refused entries with rule ids.
+8. Given any plan, then one decision-record audit event lists considered, dropped, built and refused entries with rule ids, and exempted guard findings with their verified pair.
+9. (C4) Given an agreed `STALE_FACT` whose model `stale_tokens` list only a renamed path while another path of the entry is missing at head with no rename, then the builder returns `None`, the verdict is `NO_DETERMINISTIC_REPAIR` and the comment never says repaired.
+10. (C4) Given an unprotected normative entry ("Never edit `src/api/` by hand") whose path was renamed, with agreed `STALE_FACT`, then reason `NORMATIVE_ENTRY`, human review, no repair; R2 also fails on a direct `validate_repair` call.
+11. (C2) Given the DEMO §1 repair merged into the source branch (three entries reworded exactly as the code builds them), then those base entries are `VALID` `REPAIRED_IN_PR`, `verified_repairs` has three pairs, no proposal is emitted and the model payload contains none of them.
+12. (C2) Given an unprotected entry reworded by hand so it still names a path missing at head, then the base entry is `EDITED_IN_PR` and the new head entry is `STALE_FACT` `HEAD_FACT_MISSING` with no repair; given a hand rewording that is true at head, then no finding.
+13. (C3) Given the merged-repair state of AC11 with SEC-1 and the `.env` rule within 3 lines, then `effective_guard_findings` is empty; given the same rewording plus one extra word, or a heading change, or an exception bullet added in SEC-1's section, then the findings stay.
 
 **Tests:**
 - Positive: `test_grounded_path_repair_ok` (AC1); `test_script_and_version_substitution_ok`; `test_plan_proposals_repair_only_and_stable_keys` (AC7); `test_plan_emits_decision_record` (AC8).
 - Negative: `test_sec_04_rejected_repair_shapes` (AC2, REG SECF-01); `test_sec_05_protected_entry_never_repaired` (AC3); `test_review_only_findings_have_no_edit` (AC4); `test_fork_trigger_has_no_proposals`; `test_r3_normative_dropped_fails`.
-- Edge: `test_model_outage_still_builds_deterministic_repair` (AC5, REG MOD-04); `test_conflict_at_head_skips_only_that_repair` (AC6); `test_fusion_table_exhaustive`; `test_verify_failed_downgrades_except_deterministic`; `test_crlf_file_preserves_line_endings`.
+- Gate S0 (mandatory): `test_partially_stale_entry_is_review_only` (AC9, C4); `test_normative_entry_not_auto_edited` (AC10, C4); `test_verified_repair_reported_repaired_in_pr` (AC11, C2); `test_hand_edit_still_false_is_head_fact_missing` (AC12, C2); `test_guard_ignores_code_built_repair_in_same_section` (AC13, C3; the repair and a protected entry share one section in a heading-less file); `test_guard_exemption_requires_exact_code_built_text` (AC13, C3); `test_guard_exemption_never_covers_heading_or_line_sentinel` (AC13, C3); `test_command_stale_token_maps_to_script`.
+- Edge: `test_model_outage_still_builds_deterministic_repair` (AC5, REG MOD-04); `test_conflict_at_head_skips_only_that_repair` (AC6); `test_fusion_table_exhaustive`; `test_verify_failed_downgrades_except_deterministic`; `test_crlf_file_preserves_line_endings`; `test_head_block_must_match_uniquely` (LLD §6.3).
 
 **Required completion evidence:** pytest summary; one `new_file_contents` diff for the rename fixture and one decision-record payload in the commit body.
 **Definition of done:** Global DoD; builder, validator and fusion pure; every rule R1-R10 has a passing and a failing test; skeleton test green.
@@ -218,7 +238,8 @@ async def run(ctx: RunContext) -> PlanOutput           # proposals: create_repai
 **Business justification:** Usefulness 25% (narrow job, clear output); Guardrails bonus (templated outbound, ADR-009); Audit Trail bonus (anchor).
 **Implementation scope:**
 - `compose_comment`, `compose_repair_pr` (title, body with "never merges" sentence and anchor), `compose_statuses`; sections: verdict table, findings needing review, policy guard (incl. context and dangling), notes (cap, too-long entries, deterministic notes, verifier independence, edited in PR, policy file changed, ignored embedded instructions).
-- `pipeline/reporting.py` stage executing `upsert_comment` and two `set_status` proposals via the gateway; idempotency keys per LLD §8.
+- `pipeline/reporting.py` stage executing `upsert_comment` and two `set_status` proposals via the gateway; idempotency keys per LLD §8, **mutable family**: `job_key`, attempt number, target and content id (status `state|description`; comment body without its footer line). `policy-guard` from `PlanOutput.effective_guard_findings` (T4: `ExtractOutput.guard_findings`).
+- Comment sections for edited entries (LLD §2.1, §11): "Repaired in this PR (verified from evidence)", "Changed in this PR" (with `HEAD_FACT_MISSING` findings), "Protected rules changed in this PR"; `memory` description "no stale entries; N repaired in this PR" when applicable.
 
 **Explicit non-goals:** No model rationale or verifier output as input; no HTML; no owner pings.
 **Expected files and modules:** `src/contextproof_agent/pipeline/report.py`, `pipeline/reporting.py`, `tests/unit/pipeline/test_report.py`, `tests/unit/pipeline/test_reporting.py`, `tests/unit/pipeline/golden/*.md`, `tests/security/test_sec_16_rendering.py`.
@@ -238,11 +259,13 @@ async def run(ctx: RunContext) -> ActOutput              # REPORTING
 5. Given entry text containing `` @alice `x` #1 org/repo#1 https://e.x ![i](u) <img> `` and a file name with backticks, then each fragment appears inside a code span whose fence is longer than any backtick run in it, and non-printable characters are `?`.
 6. Given a replay run, then the footer says "replay of <recorded model>"; every comment contains "Posted by ContextProof Agent (automation)" and the 12-hex anchor.
 7. Given `RunContext.existing_repair_pr` set and no new repair, then the comment links the existing repair PR.
+8. (C1) Given the same `ReportInput` composed twice with different run ids, costs and anchors, then the comment idempotency keys are equal within one attempt and differ between attempt 1 and attempt 2; given a status whose description changes, then its key changes.
+9. (C2) Given three `REPAIRED_IN_PR` verdicts and no findings with `block_on_stale: true`, then `memory=success` "no stale entries; 3 repaired in this PR" and the comment lists them under "Repaired in this PR (verified from evidence)"; given a `HEAD_FACT_MISSING` finding, then it counts as a finding.
 
 **Tests:**
 - Positive: `test_comment_links_repair_pr` (AC1, REG ARCH-16); `test_memory_status_non_blocking_default` (AC2, REG COMP-03); `test_repair_pr_body_never_merges_and_anchor`; `test_reporting_executes_comment_and_statuses_via_gateway`.
 - Negative: `test_rationale_not_accepted_or_rendered`; `test_policy_guard_failure_and_dangling_error` (AC3); `test_skipped_sets_memory_success_only`.
-- Edge: `test_oversized_with_guard_violation_fails_guard` (AC4, REG ARCH-07); `test_sec_16_code_span_rendering` (AC5, REG SECF-07); `test_replay_label_and_automation_footer` (AC6); `test_comment_links_existing_repair_pr` (AC7); `test_status_matrix`.
+- Edge: `test_oversized_with_guard_violation_fails_guard` (AC4, REG ARCH-07); `test_sec_16_code_span_rendering` (AC5, REG SECF-07); `test_replay_label_and_automation_footer` (AC6); `test_comment_links_existing_repair_pr` (AC7); `test_status_matrix`; `test_mutable_keys_attempt_and_content_scoped` (AC8, C1); `test_repaired_in_pr_not_counted_as_stale` (AC9, C2); `test_policy_guard_uses_effective_findings` (C3).
 
 **Required completion evidence:** pytest summary; golden comment file rendered in the commit body.
 **Definition of done:** Global DoD; `report.py` pure; REPORTING stub replaced; skeleton test green.

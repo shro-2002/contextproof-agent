@@ -40,6 +40,7 @@ CREATE TABLE jobs (
   reason_code     TEXT,
   cost_usd        REAL NOT NULL DEFAULT 0,
   created_at      TEXT NOT NULL,
+  started_at      TEXT,                           -- first T1 (QUEUED -> SNAPSHOTTING) of this attempt; RUN_TIMEOUT counts from here (ASM §2)
   updated_at      TEXT NOT NULL,
   UNIQUE (job_key, attempt_no)
 );
@@ -146,6 +147,7 @@ Serialisation comes from a single-thread executor that an awaiting task cannot r
 - **One operation = one synchronous closure.** Each DB operation is a plain function `op(conn) -> T` that runs `BEGIN IMMEDIATE ... COMMIT` (or `ROLLBACK` on any exception) entirely inside the executor thread. A closure never awaits, never calls `Database.write` again (that would deadlock the single thread), and no transaction ever spans an `await`.
 - **Caller protocol.** `fut = loop.run_in_executor(ex, run_tx, op)`; `await asyncio.shield(fut)`; on `CancelledError` the caller awaits `asyncio.wait({fut})` until the closure has finished (committed or rolled back), then re-raises. Even if that wait is itself interrupted, the closure still completes atomically on the thread and the next operation queues behind it.
 - **Read connection.** A second connection opened read-only (`mode=ro`) lives on its own single-thread executor. It serves dashboard and SSE backlog queries and control-state reads (gateway kill check, 250 ms watcher), so they never see uncommitted rows and are not queued behind a slow write. A kill written by the CLI from another process is visible to the next read.
+- **Hooks.** Store methods whose effect must be audited atomically (`JobStore.transition`, `JobStore.schedule_retry`, `ControlStore.engage`/`release`, `ActionStore.mark_attempted`/`mark_sent`/`mark_outcome`) accept an optional `hook: Callable[[sqlite3.Connection], None]` run inside the same closure, so the audit row commits with the state change. `KillSwitch.engage` returns the new generation (`int`); `release` returns `ControlState`; `engaged()` is async.
 - **Bound.** A pathological statement can occupy the write thread; `busy_timeout` and the 15-minute run limit bound it.
 
 ```python
@@ -163,7 +165,11 @@ class Database:
         except BaseException:
             self._w.execute("ROLLBACK")
             raise
-        self._w.execute("COMMIT")
+        try:
+            self._w.execute("COMMIT")
+        except BaseException:
+            self._w.execute("ROLLBACK")       # a failed COMMIT must not leave the transaction open (R2-08)
+            raise
         return result
 
     async def write(self, op: Callable[[sqlite3.Connection], T]) -> T:

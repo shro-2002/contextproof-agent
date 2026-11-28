@@ -45,7 +45,7 @@ Never cut: live GitHub run (WP-22), video (WP-25), judge replay path (WP-21), wr
 
 - Lanes merge to `main` on green gates without waiting for the owner (DEPENDENCY_GRAPH §4). The owner reviews gate summaries.
 - Freeze before recording (REG MOD-06): prompt versions and evidence format are frozen before the first OWN-3 recording; two recording cycles are budgeted. A later change to extraction, evidence or prompts needs the owner's go-ahead and a re-recording slot.
-- Live model use (WP-17 probe, WP-24 bake-off, OWN-3 recording, WP-23, WP-22, WP-25) is announced to the owner first with cumulative spend from `contextproof spend`, and stops at the approved cap ($15 proposed, pending explicit owner approval).
+- Live model use (WP-17 probe, WP-24 bake-off, OWN-3 recording, WP-23, WP-22, WP-25) is announced to the owner first with cumulative spend from `contextproof spend`, and stops at the approved cap ($15 total, approved by the owner on 2026-11-28, commit `becaa82`).
 
 ## 5. Owner checkpoints
 
