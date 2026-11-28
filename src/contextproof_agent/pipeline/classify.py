@@ -70,6 +70,22 @@ def needs_model(bundle: EvidenceBundle) -> bool:
     )
 
 
+def _finite(value: object) -> object:
+    """The audit log rejects NaN and infinity, so they are recorded as what they were."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return f"non-finite:{value}"
+    if isinstance(value, dict):
+        return {key: _finite(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_finite(item) for item in value]
+    return value
+
+
+async def _audit(ctx: RunContext, kind: str, payload: dict) -> None:
+    """Every audit event of this stage: model output never gets to fail the append."""
+    await ctx.audit.append("model", kind, _finite(payload), ctx.run_id)
+
+
 async def _send(ctx: RunContext, request: ClassifyRequest) -> ClassifyResult:
     """One audited call, cancellable by the kill switch."""
     model = ctx.settings.classifier_model
@@ -83,7 +99,7 @@ async def _send(ctx: RunContext, request: ClassifyRequest) -> ClassifyResult:
         "prompt_chars": len(render_envelope(request)),
         "payload": request.payload.model_dump(mode="json"),
     }
-    await ctx.audit.append("model", "model.request", sent, ctx.run_id)
+    await _audit(ctx, "model.request", sent)
     call = ctx.classifier.classify(request, model=model, timeout_s=MODEL_TIMEOUT_S)
     try:
         result = await ctx.inflight.run("model", call, label="classify")
@@ -107,7 +123,7 @@ async def _audit_response(
         "fallback_used": bool(result) and answered != ctx.settings.classifier_model,
         "output": result.output.model_dump(mode="json") if result else None,
     }
-    await ctx.audit.append("model", "model.response", payload, ctx.run_id)
+    await _audit(ctx, "model.response", payload)
 
 
 async def _send_with_repeat(ctx: RunContext, request: ClassifyRequest) -> ClassifyResult:
@@ -151,13 +167,15 @@ def _bounded(tokens: list[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(cut))[:MAX_STALE_TOKENS]
 
 
-def _verdict(entry_id: str, answer: ModelVerdict, evidence_ids: set[str]) -> Verdict:
-    invented = any(cited not in evidence_ids for cited in answer.cited_evidence)
+def _verdict(entry_id: str, answer: ModelVerdict, bundle: EvidenceBundle) -> Verdict:
+    # Only the entry's own rows count: another entry's evidence is as missing as an invented id.
+    own = {row.evidence_id for row in bundle.evidence if row.entry_id == entry_id}
+    missing = any(cited not in own for cited in answer.cited_evidence)
     rationale = answer.rationale
     return Verdict(
         entry_id=entry_id,
-        # The invented id is kept, so fusion can name the reason CITED_EVIDENCE_MISSING.
-        label=Label.INSUFFICIENT_EVIDENCE if invented else answer.label,
+        # The cited ids are kept, so fusion can name the reason CITED_EVIDENCE_MISSING.
+        label=Label.INSUFFICIENT_EVIDENCE if missing else answer.label,
         confidence=_confidence(answer.confidence),
         cited_evidence=tuple(answer.cited_evidence),
         stale_tokens=_bounded(answer.stale_tokens),
@@ -180,7 +198,7 @@ def _answered(answers: list[Answer]) -> dict[str, ModelVerdict]:
 async def _audit_injection(ctx: RunContext, found: dict[str, ModelVerdict]) -> None:
     flagged = [ref for ref, verdict in found.items() if verdict.untrusted_instruction_observed]
     if flagged:
-        await ctx.audit.append("model", "injection.observed", {"entry_refs": flagged}, ctx.run_id)
+        await _audit(ctx, "injection.observed", {"entry_refs": flagged})
 
 
 async def _audit_bounded(
@@ -191,7 +209,7 @@ async def _audit_bounded(
         if bounded == tuple(answer.stale_tokens):
             continue
         change = {"entry_id": ids[ref], "received": len(answer.stale_tokens), "kept": len(bounded)}
-        await ctx.audit.append("model", "model.stale_tokens_bounded", change, ctx.run_id)
+        await _audit(ctx, "model.stale_tokens_bounded", change)
 
 
 def _output(
@@ -205,9 +223,8 @@ def _output(
 
     A degraded stage keeps nothing: every entry takes its reason (ASM section 4.2).
     """
-    evidence_ids = {row.evidence_id for row in bundle.evidence}
     verdicts = tuple(
-        _verdict(entry_id, kept[ref], evidence_ids) for ref, entry_id in ids.items() if ref in kept
+        _verdict(entry_id, kept[ref], bundle) for ref, entry_id in ids.items() if ref in kept
     )
     reason = degraded or UNANSWERED_REASON
     unclassified = {entry_id: reason for ref, entry_id in ids.items() if ref not in kept}

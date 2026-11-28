@@ -260,6 +260,42 @@ async def test_confidence_clamped(db, sent, stored):
     assert output.verdicts[0].confidence == stored
 
 
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+async def test_non_finite_numbers_audited_as_markers(db, value):
+    """The audit log rejects non-finite floats; the record says what the model sent."""
+
+    class NonFinite(FakeClassifier):
+        async def classify(self, req, *, model, timeout_s):
+            result = await super().classify(req, model=model, timeout_s=timeout_s)
+            usage = result.usage.model_copy(update={"cost_usd": float(value)})
+            return result.model_copy(update={"usage": usage})
+
+    answer = verdict("e1", confidence=float(value))
+    ctx = context(db, NonFinite(lambda request: [answer]), entries_(1))
+
+    await classify.run(ctx)
+
+    (response,) = events(ctx, "model.response")
+    assert response["output"]["verdicts"][0]["confidence"] == f"non-finite:{value}"
+    assert response["usage"]["cost_usd"] == f"non-finite:{value}"
+
+
+@pytest.mark.parametrize("label", list(Label))
+async def test_cited_evidence_of_other_entry_downgraded(db, label):
+    entries = entries_(2)
+    answers = [
+        verdict("e1", label=label, cited_evidence=["E1", "E2"]),
+        verdict("e2", label=Label.STALE_FACT, cited_evidence=["E2"]),
+    ]
+
+    output = await classify.run(context(db, FakeClassifier(lambda request: answers), entries))
+
+    first, second = output.verdicts
+    assert first.label == Label.INSUFFICIENT_EVIDENCE
+    assert first.cited_evidence == ("E1", "E2")
+    assert second.label == Label.STALE_FACT
+
+
 async def test_stale_tokens_bounded_not_emptied(db):
     long = "x" * 300
     names = [f"token-{i}" for i in range(13)]
