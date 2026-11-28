@@ -14,7 +14,7 @@ Sizes: S 1.5 h, M 3.5 h, L 7 h of Sonnet time including tests.
 | WP-04 | Claim tokens and deterministic evidence | 1 Truth | P0 | M | 03 | todo |
 | WP-05 | Policy registry (default branch) and structural guard | 1 Truth | P0 | M | 03 | todo |
 | WP-06 | Deterministic repair builder, validator R1-R10, planning | 1 Truth | P0 | L | 04, 05 | todo |
-| WP-07 | Report composer and REPORTING stage | 1 Truth | P0 | M | 01, 13 | todo |
+| WP-07 | Report composer and REPORTING stage | 1 Truth | P0 | M | 01, 13 | done |
 | WP-08 | Audit log, contiguous export, anchor, verify | 2 Runtime | P0 | M | 02, 13 | done |
 | WP-09 | Kill switch and in-flight child-task registry | 2 Runtime | P0 | M | 02 | done |
 | WP-10 | Action gateway with truthful cancellation and reconciliation | 2 Runtime | P0 | L | 09, 13 | todo |
@@ -25,7 +25,7 @@ Sizes: S 1.5 h, M 3.5 h, L 7 h of Sonnet time including tests.
 | WP-15 | Webhook ingress hardening | 3 Edges | P0 | S | 02 | done |
 | WP-16 | Provider registry, pricing, budget, replay | 3 Edges | P0 | M | 02 | done |
 | WP-17 | Anthropic adapter (live check day one) | 3 Edges | P0 | M | 01 (probe); 13, 16 | todo |
-| WP-18 | Prompt builder and classify stage | 3 Edges | P0 | M | 16, 13 | todo |
+| WP-18 | Prompt builder and classify stage | 3 Edges | P0 | M | 16, 13 | done |
 | WP-19 | Independent verifier | 3 Edges | P0 | S | 18 | todo |
 | WP-20 | GitHubForge (merge base, Git Data API writes) | 3 Edges | P0 | L | 13, 14, 03 | todo |
 | WP-21 | Judge path (`demo run`, `demo kill`) | Proof | P0 | M | V1, 12, 16, 18 | todo |
@@ -56,6 +56,9 @@ Recorded by the merging session. All results are from `main` at `ee1511e`, 2026-
 | WP-03 | `86205d5`..`d2ca540` | gates on main: 1162 passed, G4 464; follow-ups cbd99e1 items 4-6 due before V1 |
 | WP-08 | `46d8821`, `e08a5de` | gates on main: 1248 passed, G4 490; `verify --file` cannot see lines cut from either end of a trace |
 | WP-09 follow-up | `fde8693` | `run_reconcile`; gates on main: 1013 passed |
+| WP-07 | `8258639`..`b0615b6` | gates on main: 1308 passed, G4 495 |
+| WP-18 | up to `71ec044` | gates on main: 1391 passed, G4 505; NaN cost checkpoint reload open (WP-17 area) |
+| WP-03 follow-up | `a0078d2` | cbd99e1 items 4-6; gates on main: 1406 passed; 60 s timeout enforcement is WP-11; entry limit awaits ruling |
 
 Gates on `main`: ruff clean; 180 tests passed; G4 `tests/security` 35 passed (SEC-12a, SEC-18 hostile configuration); gitleaks and token-pattern scan clean; 37 black-box probes passed; 19 of 19 removed protections caused a test failure; clean clone 180 passed. Advisory mypy: 15 findings, all gateway parameter narrowing (WP-10 AC15).
 
