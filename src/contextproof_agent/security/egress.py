@@ -6,6 +6,7 @@ one handed to the model SDK, and every redirect hop.
 ponytail: hostname allowlist only; add IP pinning if DNS rebinding comes into scope.
 """
 
+import ipaddress
 import logging
 from typing import TYPE_CHECKING, Any, NoReturn
 
@@ -19,12 +20,25 @@ if TYPE_CHECKING:
 
 DEFAULT_ALLOWED_HOSTS = frozenset({"api.github.com", "api.anthropic.com"})
 DEFAULT_TIMEOUT_S = 20.0
-# Plain HTTP is allowed to this literal address only, for local self-calls.
-LOOPBACK_HOST = "127.0.0.1"
+# Plain HTTP is allowed to this literal address only, and only on a configured port.
+LOOPBACK_HOST = b"127.0.0.1"
 # Request extensions that change what goes on the wire without changing the checked URL.
 OVERRIDING_EXTENSIONS = frozenset({"target", "sni_hostname"})
 
 logger = logging.getLogger(__name__)
+
+
+def _is_loopback(host: str) -> bool:
+    """Whether `host` names this machine, however it is written."""
+    name = host.rstrip(".")
+    if name == "localhost" or name.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    address = getattr(address, "ipv4_mapped", None) or address
+    return address.is_loopback or address.is_unspecified
 
 
 class _AllowlistTransport(httpx.AsyncBaseTransport):
@@ -33,7 +47,9 @@ class _AllowlistTransport(httpx.AsyncBaseTransport):
         allowed_hosts: frozenset[str],
         inner: httpx.AsyncBaseTransport,
         audit: "AuditLog | None",
+        loopback_port: int | None = None,
     ) -> None:
+        self._loopback_port = loopback_port
         self._allowed_hosts = allowed_hosts
         self._inner = inner
         self._audit = audit
@@ -54,10 +70,18 @@ class _AllowlistTransport(httpx.AsyncBaseTransport):
         # A different Host header would reach another virtual host behind an allowed address.
         if request.headers.get("host", netloc) != netloc:
             return False
-        host = url.raw_host.decode("ascii")
         if url.scheme == "http":
-            return host == LOOPBACK_HOST
-        return url.scheme == "https" and host in self._allowed_hosts
+            return self._permits_loopback(url)
+        # httpx reports no port for the default one, so public hosts are 443 only.
+        host = url.raw_host.decode("ascii")
+        if url.scheme != "https" or url.port is not None:
+            return False
+        return host in self._allowed_hosts and not _is_loopback(host)
+
+    def _permits_loopback(self, url: httpx.URL) -> bool:
+        if self._loopback_port is None or url.userinfo:
+            return False
+        return url.raw_host == LOOPBACK_HOST and url.port == self._loopback_port
 
     async def _block(self, request: httpx.Request) -> NoReturn:
         # Query, userinfo, headers and body may carry secrets and are never recorded. The path
@@ -83,7 +107,11 @@ class _NoRedirectClient(httpx.AsyncClient):
 
 
 class EgressClient:
-    """HTTPS to allowlisted hostnames only; redirects are never followed."""
+    """HTTPS to allowlisted hostnames only; redirects are never followed.
+
+    `loopback_port` additionally permits `http://127.0.0.1:<loopback_port>` for `request` calls.
+    Only the local self-call client sets it; SDK clients never have it.
+    """
 
     def __init__(
         self,
@@ -91,14 +119,16 @@ class EgressClient:
         timeout_s: float = DEFAULT_TIMEOUT_S,
         transport: httpx.AsyncBaseTransport | None = None,
         *,
+        loopback_port: int | None = None,
         audit: "AuditLog | None" = None,
     ) -> None:
         hosts = frozenset(host.lower() for host in allowed_hosts)
         if transport is None:
             transport = httpx.AsyncHTTPTransport(trust_env=False)
-        self._transport = _AllowlistTransport(hosts, transport, audit)
         self._timeout_s = timeout_s
-        self._client = self.sdk_http_client()
+        self._sdk_transport = _AllowlistTransport(hosts, transport, audit)
+        own_transport = _AllowlistTransport(hosts, transport, audit, loopback_port)
+        self._client = _NoRedirectClient(transport=own_transport, timeout=timeout_s)
         logger.info("egress allowlist: %s", ", ".join(sorted(hosts)))
 
     async def request(self, method: str, url: str, **kw: Any) -> httpx.Response:
@@ -106,9 +136,9 @@ class EgressClient:
         return await self._client.request(method, url, **kw)
 
     def sdk_http_client(self) -> httpx.AsyncClient:
-        """A client on the same allowlist transport, for the model SDK (REG MOD-07)."""
+        """A client behind the same allowlist, without loopback, for the model SDK (MOD-07)."""
         # An explicit transport also means httpx ignores proxy environment variables.
-        return _NoRedirectClient(transport=self._transport, timeout=self._timeout_s)
+        return _NoRedirectClient(transport=self._sdk_transport, timeout=self._timeout_s)
 
     async def aclose(self) -> None:
         await self._client.aclose()

@@ -128,3 +128,62 @@ async def test_sec_09_audit_failure_still_sends_nothing():
     with pytest.raises(OSError, match="audit store down"):
         await client.request("GET", "https://evil.example.invalid/")
     assert sent == []
+
+
+def recording_client(sent: list[str], hosts=DEFAULT_ALLOWED_HOSTS, **options) -> EgressClient:
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(str(request.url))
+        return httpx.Response(200)
+
+    return EgressClient(hosts, transport=httpx.MockTransport(handler), **options)
+
+
+LOOPBACK_BLOCKED = (
+    "http://127.0.0.1:22/x",
+    "http://127.0.0.1:8788/x",
+    "http://127.0.0.1/x",
+    "http://localhost:8787/x",
+    "http://[::1]:8787/x",
+    "http://127.0.0.2:8787/x",
+    "http://0.0.0.0:8787/x",
+    "http://user@127.0.0.1:8787/x",
+    "https://127.0.0.1:8787/x",
+    "https://127.0.0.1/x",
+    "https://localhost/x",
+    "https://api.localhost/x",
+    "https://[::1]/x",
+    "https://127.0.0.2/x",
+    "https://[::ffff:127.0.0.1]/x",
+    "https://api.github.com:8443/x",
+    "https://api.github.com:80/x",
+    "http://api.github.com:8787/x",
+)
+# An operator listing a loopback name must not open it.
+LOOPBACK_NAMES = {"127.0.0.1", "127.0.0.2", "localhost", "api.localhost", "::1", "::ffff:7f00:1"}
+
+
+async def test_loopback_only_configured_port_when_enabled():
+    sent: list[str] = []
+    hosts = DEFAULT_ALLOWED_HOSTS | LOOPBACK_NAMES
+    without = recording_client(sent, hosts)
+    with pytest.raises(EgressBlocked):
+        await without.request("GET", "http://127.0.0.1:8787/x")
+    enabled = recording_client(sent, hosts, loopback_port=8787)
+    for url in LOOPBACK_BLOCKED:
+        for client in (without, enabled):
+            with pytest.raises(EgressBlocked):
+                await client.request("GET", url)
+    assert sent == []
+    await enabled.request("POST", "http://127.0.0.1:8787/webhook")
+    await enabled.request("GET", "https://api.github.com:443/x")
+    assert sent == ["http://127.0.0.1:8787/webhook", "https://api.github.com/x"]
+
+
+async def test_loopback_never_available_to_the_sdk_client():
+    sent: list[str] = []
+    sdk = recording_client(sent, loopback_port=8787).sdk_http_client()
+    with pytest.raises(EgressBlocked):
+        await sdk.get("http://127.0.0.1:8787/x")
+    with pytest.raises(EgressBlocked):
+        await sdk.get("https://api.anthropic.com:8443/x")
+    assert sent == []

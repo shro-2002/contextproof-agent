@@ -27,8 +27,13 @@ class Recorder:
         return self._response or httpx.Response(200, json={"ok": True})
 
 
-def make_client(recorder: Recorder, hosts: frozenset[str] = DEFAULT_ALLOWED_HOSTS) -> EgressClient:
-    return EgressClient(hosts, transport=httpx.MockTransport(recorder))
+def make_client(
+    recorder: Recorder,
+    hosts: frozenset[str] = DEFAULT_ALLOWED_HOSTS,
+    loopback_port: int | None = None,
+) -> EgressClient:
+    transport = httpx.MockTransport(recorder)
+    return EgressClient(hosts, transport=transport, loopback_port=loopback_port)
 
 
 def test_default_allowlist_is_github_and_anthropic():
@@ -87,7 +92,7 @@ async def test_adversarial_urls_blocked(url):
 
 async def test_localhost_self_call_only_127_0_0_1():
     recorder = Recorder()
-    client = make_client(recorder)
+    client = make_client(recorder, loopback_port=8787)
     await client.request("POST", "http://127.0.0.1:8787/webhook")
     assert len(recorder.sent) == 1
     for url in (

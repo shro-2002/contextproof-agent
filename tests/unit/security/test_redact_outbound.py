@@ -14,7 +14,9 @@ PATTERN_SAMPLES = {
     "github_pat": "github" + "_pat_" + "a_1B" * 15,
     "anthropic_key": "sk-" + "ant-" + "api03-abc_DEF" * 2,
     "aws_access_key_id": "AK" + "IA" + "ABCD1234" * 2,
-    "private_key": "-----BEGIN " + "RSA PRIVATE KEY-----",
+    "private_key": "\n".join(
+        ["-----BEGIN " + "RSA PRIVATE KEY-----", "Qm9k" * 16, "-----END " + "RSA PRIVATE KEY-----"]
+    ),
     "slack_token": "xo" + "xb-" + "1234567890-abc",
 }
 
