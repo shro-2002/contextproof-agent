@@ -108,7 +108,7 @@ Rule: every file has exactly one owner package. Only the owner edits it. WP-01 c
 | `pipeline/extract.py` | WP-03 | WP-01 stub |
 | `analysis/claims.py`, `analysis/evidence.py` (incl. entry cap) | WP-04 | WP-04 |
 | `pipeline/evidence.py` | WP-04 | WP-01 stub |
-| `policy/registry.py`, `policy/guard.py` | WP-05 | WP-01 stub |
+| `policy/registry.py`, `policy/guard.py` | WP-05 | WP-01 stub; `incomplete_rules()` already added to `policy/registry.py` by the ADR-024 follow-up (`a92924e`), WP-05 keeps it |
 | `pipeline/repair.py`, `policy/repair_validator.py` | WP-06 | WP-06 |
 | `pipeline/plan.py`, `pipeline/fusion.py` | WP-06 | WP-01 stub |
 | `pipeline/report.py`, `pipeline/reporting.py` | WP-07 | WP-01 stub |
@@ -118,7 +118,7 @@ Rule: every file has exactly one owner package. Only the owner edits it. WP-01 c
 | `control/watcher.py`, `cli/control.py` | WP-09 | WP-09 |
 | `actions/gateway.py`, `pipeline/act.py` | WP-10 | WP-01 stub |
 | `actions/reconcile.py` | WP-10 | WP-10 |
-| `runtime/worker.py`, `runtime/wiring.py` | WP-11 | WP-01 stub |
+| `runtime/worker.py`, `runtime/wiring.py` | WP-11 | WP-01 stub; ADR-024 exception: WP-09 (admission gate: inject `kill_state`, close at startup) and WP-16 (budget guard wiring) may each make a minimal edit to `runtime/wiring.py`, coordinated by the integration coordinator |
 | `runtime/retry.py`, `cli/serve.py`, `cli/rerun.py` | WP-11 | WP-11 |
 | `server/dashboard.py` (incl. `/api/control` routes and Host check), `server/static/index.html`, `server/static/app.js`, `server/static/app.css` | WP-12 | WP-12 |
 | `security/egress.py`, `security/redact.py`, `security/outbound.py` (incl. `code_span`) | WP-13 | WP-13 |

@@ -23,7 +23,9 @@ CREATE TABLE deliveries (
   received_at   TEXT NOT NULL,
   payload_json  TEXT NOT NULL,                    -- truncated to 1 MB
   outcome       TEXT NOT NULL CHECK (outcome IN ('enqueued','duplicate','ignored','rejected')),
-  job_id        TEXT REFERENCES jobs(job_id)
+  job_id        TEXT REFERENCES jobs(job_id),     -- the attempt this delivery last resolved to (AGENT_STATE_MACHINE §1.3)
+  received_count   INTEGER NOT NULL DEFAULT 1,   -- incremented on every repeat of the same delivery id (ADR-024)
+  last_received_at TEXT                          -- time of the latest repeat; NULL until the first repeat
 );
 
 CREATE TABLE jobs (
