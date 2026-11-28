@@ -210,6 +210,7 @@ Rules built on it:
 | `model.request` | model | `role`, `provider`, `model`, `request_hash`, `entry_refs`, `prompt_chars`, `payload` (redacted request payload) |
 | `model.response` | model | `role`, `request_hash`, `outcome`, `usage` (answering model included), `fallback_used`, `output` (full parsed output, includes rationale) |
 | `model.price_unknown` | model | `model` |
+| `model.usage_invalid` | model | `role`, `request_hash`, `field` (`input_tokens`, `output_tokens` or `cost_usd`), `raw` (string form of the rejected value), `replacement_cost_usd` (the estimate used); MPI §3 |
 | `verdict.final` | policy | `entry_id`, `label`, `source`, `reason_code`, `cited_evidence`, `needs_human_review` |
 | `repair.validated` | policy | `entry_id`, `ok`, `failed_rules`, `substitutions` |
 | `plan.decisions` | policy | decision record (LLD §11): `considered`, `dropped_cap`, `repairs_built`, `repairs_rejected` (`entry_id`, `failed_rules`), `proposals` |
