@@ -116,6 +116,10 @@ class FakeProvider:
         self.error, self.answer, self.cost = error, answer, cost
         self.calls = 0
 
+    @classmethod
+    def from_settings(cls, settings):
+        return cls()
+
     async def classify(self, req, *, model, timeout_s):
         self.calls += 1
         if self.error:

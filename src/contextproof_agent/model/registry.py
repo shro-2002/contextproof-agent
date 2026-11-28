@@ -71,7 +71,8 @@ logger = logging.getLogger(__name__)
 def get_provider(role: Role, settings: Settings) -> tuple[ModelProvider, str]:
     """Return (provider, model id) for `role`.
 
-    The runtime wraps the provider in `MeteredProvider`, which adds the budget guard and ledger.
+    A live provider refuses every call until wrapped in `MeteredProvider`, which adds the
+    budget guard and ledger. Replay costs nothing and also answers unwrapped.
     """
     name, model = (
         (settings.classifier_provider, settings.classifier_model)
@@ -84,7 +85,27 @@ def get_provider(role: Role, settings: Settings) -> tuple[ModelProvider, str]:
         raise ConfigError(variable, f"provider {name!r} does not support the {role} role")
     if settings.mode == "github" and name == "replay":
         logger.warning("%s is replay in github mode: verdicts come from recorded files", variable)
+    if name != ReplayProvider.name:
+        provider = _UnmeteredLiveProvider(provider, variable)
     return provider, model
+
+
+class _UnmeteredLiveProvider:
+    """A live provider as the factory hands it out: no call without the budget guard."""
+
+    def __init__(self, inner: ModelProvider, variable: str) -> None:
+        self.inner = inner
+        self.name = inner.name
+        self.supports = inner.supports
+        self.variable = variable
+
+    async def classify(
+        self, req: ClassifyRequest, *, model: str, timeout_s: float
+    ) -> ClassifyResult:
+        raise ConfigError(self.variable, "a live provider must be wrapped in MeteredProvider")
+
+    async def verify(self, req: VerifyRequest, *, model: str, timeout_s: float) -> VerifyResult:
+        raise ConfigError(self.variable, "a live provider must be wrapped in MeteredProvider")
 
 
 def _provider_class(name: str, variable: str) -> type:
@@ -157,7 +178,7 @@ class MeteredProvider:
     def __init__(
         self, inner: ModelProvider, db: Database, audit: AuditLog, settings: Settings
     ) -> None:
-        self.inner = inner
+        self.inner = inner.inner if isinstance(inner, _UnmeteredLiveProvider) else inner
         self.name = inner.name
         self.supports = inner.supports
         self.db = db

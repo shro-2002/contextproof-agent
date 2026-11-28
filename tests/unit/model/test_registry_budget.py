@@ -23,6 +23,7 @@ from tests.unit.model.support import (
     classify_request,
     ledger,
     new_job,
+    verify_request,
 )
 
 OPUS = "claude-opus-5-5"
@@ -189,6 +190,32 @@ def test_replay_in_github_mode_warns(make_settings, caplog):
         get_provider("classify", settings)
 
     assert "replay" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("role", "request_for"), [("classify", classify_request), ("verify", verify_request)]
+)
+async def test_live_provider_from_the_factory_fails_closed_unless_metered(
+    db, audit, make_settings, job_id, monkeypatch, role, request_for
+):
+    """Wiring that forgets `MeteredProvider` must fail loudly, not spend without a cap."""
+    monkeypatch.setitem(registry.PROVIDERS, "anthropic", "tests.unit.model.support:FakeProvider")
+    settings = make_settings(
+        CPA_CLASSIFIER_PROVIDER="anthropic", CPA_VERIFIER_PROVIDER="anthropic",
+        ANTHROPIC_API_KEY="k" * 20,
+    )  # fmt: skip
+    provider, model = get_provider(role, settings)
+    req = request_for("e1", run_id=job_id)
+
+    with pytest.raises(ConfigError):
+        await getattr(provider, role)(req, model=model, timeout_s=1)
+    assert await ledger(db) == []
+
+    metered = MeteredProvider(provider, db, audit, settings)
+    await getattr(metered, role)(req, model=model, timeout_s=1)
+
+    assert (metered.name, metered.supports) == ("anthropic", FakeProvider.supports)
+    assert [r["outcome"] for r in await ledger(db)] == ["ok"]
 
 
 def test_server_fallback_membership_is_by_model():
