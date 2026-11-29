@@ -1,5 +1,7 @@
 """SEC-13: control API abuse (THREAT_MODEL T13) and dashboard Host check (REG SECF-11)."""
 
+import asyncio
+
 import httpx
 import pytest
 
@@ -14,6 +16,7 @@ from tests.helpers.scripted_provider import ScriptedProvider
 TOKEN = "sec13-admin-token-0123456789abcdef"
 LOCAL = "http://127.0.0.1:8787"
 EVIL_HOST = "evil.example:8787"
+DEADLINE_S = 2
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 BODY = {"reason": "stop"}
 CONTROL_POSTS = ("/api/control/kill", "/api/control/resume")
@@ -164,6 +167,50 @@ async def test_bad_host_wins_over_bad_query(client):
     response = await client.get("/api/runs?limit=abc", headers={"Host": EVIL_HOST})
 
     assert response.status_code == 403
+
+
+def peer_client(runtime, peer: tuple[str, int] | None) -> httpx.AsyncClient:
+    """A client at `peer` that claims a loopback Host header."""
+    app = create_app(runtime.settings, runtime)
+    transport = httpx.ASGITransport(app=app, client=peer)
+    return httpx.AsyncClient(transport=transport, base_url=LOCAL)
+
+
+REMOTE_PEERS = [("192.0.2.7", 50000), ("10.0.0.5", 50000), ("2001:db8::1", 50000)]
+
+
+@pytest.mark.parametrize("path", GUARDED_GETS + CONTROL_POSTS)
+@pytest.mark.parametrize("peer", [*REMOTE_PEERS, None])
+async def test_sec_13_remote_peer_refused_despite_local_host(runtime, path, peer):
+    """A non-loopback bind: a remote client can send any Host header it likes."""
+    method = "POST" if path in CONTROL_POSTS else "GET"
+    async with peer_client(runtime, peer) as client, asyncio.timeout(DEADLINE_S):
+        # Without the check the event stream is served, and never ends.
+        response = await client.request(method, path, json=BODY, headers=AUTH)
+
+    assert response.status_code == 403
+    assert response.json()["data"] is None
+    assert response.json()["error"]["code"] == "HOST_NOT_ALLOWED"
+    await assert_untouched(runtime)
+
+
+async def test_sec_13_remote_peer_reads_no_run_data(runtime, client):
+    run_id = (await deliver(client, webhook_body())).json()["data"]["job_id"]
+    paths = ("/api/runs", f"/api/runs/{run_id}", f"/api/runs/{run_id}/events")
+
+    async with peer_client(runtime, REMOTE_PEERS[0]) as remote:
+        responses = [await remote.get(path) for path in paths]
+
+    assert [response.status_code for response in responses] == [403, 403, 403]
+    assert not [response for response in responses if run_id in response.text]
+    assert (await client.get(paths[1])).status_code == 200
+
+
+async def test_sec_13_remote_peer_still_reaches_webhook_and_healthz(runtime):
+    """Both are outside the rule: the webhook is authenticated by its signature."""
+    async with peer_client(runtime, REMOTE_PEERS[0]) as remote:
+        assert (await deliver(remote, webhook_body())).status_code == 202
+        assert (await remote.get("/healthz")).status_code == 200
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1:8787", "localhost:8787"])

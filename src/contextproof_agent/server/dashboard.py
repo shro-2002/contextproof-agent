@@ -1,6 +1,7 @@
 """Dashboard, read API, event stream and control routes (COMPONENT_DESIGN C14, API section 4).
 
-Every route here checks the Host header before anything else (DNS rebinding, THREAT_MODEL T13).
+Every route here first checks the Host header (DNS rebinding) and the peer address
+(THREAT_MODEL T13).
 The control routes then check the admin token, and only then read the body.
 """
 
@@ -20,7 +21,7 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from contextproof_agent.audit.log import event_record
-from contextproof_agent.config import MIN_ADMIN_TOKEN_CHARS
+from contextproof_agent.config import LOOPBACK_HOSTS, MIN_ADMIN_TOKEN_CHARS
 from contextproof_agent.control.killswitch import MAX_REASON_CHARS
 from contextproof_agent.domain.models import (
     ActionOutcome,
@@ -110,21 +111,24 @@ def _error(refused: _Refused) -> JSONResponse:
     return JSONResponse({"data": None, "error": error}, status_code=refused.status)
 
 
-def _check_host(request: Request) -> None:
+def _check_loopback(request: Request) -> None:
     port = request.app.state.settings.port
     if request.headers.get("host") not in {f"{name}:{port}" for name in LOOPBACK_NAMES}:
         raise _Refused(403, "HOST_NOT_ALLOWED", "host is not allowed")
+    # The header is the client's claim. With a non-loopback bind, also require a local peer.
+    if request.client is None or request.client.host not in LOOPBACK_HOSTS:
+        raise _Refused(403, "HOST_NOT_ALLOWED", "only local clients are allowed")
 
 
 class _LoopbackRoute(APIRoute):
-    """Host check before the request is parsed, and the API error envelope for this router."""
+    """Loopback check before the request is parsed, and the API error envelope."""
 
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         handle = super().get_route_handler()
 
         async def guarded(request: Request) -> Response:
             try:
-                _check_host(request)
+                _check_loopback(request)
                 return await handle(request)
             except _Refused as refused:
                 return _error(refused)
