@@ -70,7 +70,7 @@ ResultT = TypeVar("ResultT", ClassifyResult, VerifyResult)
 logger = logging.getLogger(__name__)
 
 
-def get_provider(role: Role, settings: Settings) -> tuple[ModelProvider, str]:
+def get_provider(role: Role, settings: Settings, **live: object) -> tuple[ModelProvider, str]:
     """Return (provider, model id) for `role`.
 
     A live provider refuses every call until wrapped in `MeteredProvider`, which adds the
@@ -82,7 +82,9 @@ def get_provider(role: Role, settings: Settings) -> tuple[ModelProvider, str]:
         else (settings.verifier_provider, settings.verifier_model)
     )
     variable = PROVIDER_VARIABLES[role]
-    provider = _provider_class(name, variable).from_settings(settings)
+    # The egress client and audit log reach live adapters only (ADR-025).
+    injected = {} if name == ReplayProvider.name else live
+    provider = _provider_class(name, variable).from_settings(settings, **injected)
     if role not in provider.supports:
         raise ConfigError(variable, f"provider {name!r} does not support the {role} role")
     if settings.mode == "github" and name == "replay":

@@ -23,16 +23,22 @@ from contextproof_agent.domain.errors import (
     ModelSchemaError,
 )
 from contextproof_agent.domain.models import Label
+from contextproof_agent.model import registry
 from contextproof_agent.model.anthropic_provider import AnthropicProvider
 from contextproof_agent.model.prompts import SYSTEM_PROMPTS, render_envelope
 from contextproof_agent.model.provider import ClassifyOutput
-from contextproof_agent.model.registry import MAX_OUTPUT_TOKENS, MeteredProvider
+from contextproof_agent.model.registry import (
+    MAX_OUTPUT_TOKENS,
+    MeteredProvider,
+    get_provider,
+)
 from contextproof_agent.model.replay_provider import ReplayProvider, request_hash
 from contextproof_agent.security.egress import DEFAULT_ALLOWED_HOSTS, EgressClient
 from tests.helpers.builders import SECRET
 from tests.unit.model.support import (
     HAIKU,
     SONNET,
+    FakeProvider,
     classify_request,
     classify_result,
     expected_estimate,
@@ -266,6 +272,29 @@ async def test_from_settings_allows_the_configured_base_url_host(settings, monke
 def test_missing_key_is_a_config_error(make_settings):
     with pytest.raises(ConfigError, match="ANTHROPIC_API_KEY"):
         AnthropicProvider.from_settings(make_settings())
+
+
+@pytest.mark.parametrize("role", ["classify", "verify"])
+def test_factory_forwards_egress_and_audit_to_live_providers_only(settings, monkeypatch, role):
+    seen: list[tuple[str, dict]] = []
+
+    def spy(name):
+        def from_settings(config, **live):
+            seen.append((name, live))
+            return FakeProvider()
+
+        return staticmethod(from_settings)
+
+    monkeypatch.setattr(FakeProvider, "from_settings", spy("live"))
+    monkeypatch.setattr(ReplayProvider, "from_settings", spy("replay"))
+    monkeypatch.setitem(registry.PROVIDERS, "anthropic", "tests.unit.model.support:FakeProvider")
+    live = {"egress": object(), "audit": object()}
+    both = {"CPA_CLASSIFIER_PROVIDER": "anthropic", "CPA_VERIFIER_PROVIDER": "anthropic"}
+
+    get_provider(role, settings(**both), **live)
+    get_provider(role, settings(), **live)
+
+    assert seen == [("live", live), ("replay", {})]
 
 
 def test_unallowlisted_base_url_exit_78(monkeypatch, tmp_path):
