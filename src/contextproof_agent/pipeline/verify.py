@@ -1,58 +1,198 @@
-"""VERIFYING. WP-01 stub; owner WP-19."""
+"""VERIFYING: a second model labels the flagged entries without seeing the first answer.
 
-import secrets
+MPI sections 2 and 7, AGENT_STATE_MACHINE sections 4.3 and 5. Fusion compares the labels.
+The verifier is a quality control against random classifier error, never a security
+boundary. `ModelRetryableError` and cancellation propagate: the worker retries or halts.
+"""
 
+from contextproof_agent.domain.errors import (
+    ModelError,
+    ModelOutputTruncated,
+    ModelRetryableError,
+    ModelSchemaError,
+)
 from contextproof_agent.domain.models import (
     ClassifyStageOutput,
+    EvidenceBundle,
     ExtractOutput,
     Label,
     Snapshot,
     VerificationResult,
     VerifyStageOutput,
 )
-from contextproof_agent.model.provider import (
-    RequestMeta,
-    VerifyItem,
-    VerifyPayload,
-    VerifyRequest,
+from contextproof_agent.model.prompts import (
+    MAX_BATCH_ENTRIES,
+    build_verify_request,
+    new_meta,
+    render_envelope,
 )
-from contextproof_agent.pipeline.classify import MODEL_TIMEOUT_S, NONCE_BYTES, entry_for_model
+from contextproof_agent.model.provider import ModelVerification, VerifyRequest, VerifyResult
+from contextproof_agent.model.replay_provider import request_hash
+
+# `_audit` is reused so both model stages share one rule: non-finite numbers become markers.
+from contextproof_agent.pipeline.classify import MODEL_TIMEOUT_S, REPLAY_LABEL_PREFIX, _audit
 from contextproof_agent.runtime.stages import RunContext
 
 name = "VERIFYING"
 FLAGGED_LABELS = frozenset({Label.STALE_FACT, Label.SUPERSEDED_DECISION, Label.POLICY_CONFLICT})
 
+Answer = tuple[VerifyRequest, VerifyResult]
+
+
+def _flagged(classified: ClassifyStageOutput, bundle: EvidenceBundle) -> dict[str, Label]:
+    """Entry id -> classifier label, for the findings to verify.
+
+    A citation of a row the entry does not own is a missing citation (ruling 2026-11-29):
+    such a verdict is no finding, so there is nothing to confirm.
+    """
+    owned = {(row.entry_id, row.evidence_id) for row in bundle.evidence}
+    return {
+        verdict.entry_id: verdict.label
+        for verdict in classified.verdicts
+        if verdict.label in FLAGGED_LABELS
+        and owned.issuperset((verdict.entry_id, cited) for cited in verdict.cited_evidence)
+    }
+
+
+def _requests(
+    ctx: RunContext, bundle: EvidenceBundle, flagged: dict[str, Label]
+) -> list[tuple[VerifyRequest, dict[str, str]]]:
+    """Batches of at most 12 flagged entries in evaluated order, each with its ref map."""
+    snapshot = ctx.output("SNAPSHOTTING", Snapshot)
+    extract = ctx.output("EXTRACTING", ExtractOutput)
+    by_id = {entry.entry_id: entry for entry in extract.base_entries}
+    entries = [by_id[entry_id] for entry_id in bundle.evaluated_entry_ids if entry_id in flagged]
+    secrets = ctx.settings.secret_values()
+    return [
+        build_verify_request(
+            snapshot,
+            entries[start : start + MAX_BATCH_ENTRIES],
+            bundle,
+            ctx.run_id,
+            secrets=secrets,
+        )
+        for start in range(0, len(entries), MAX_BATCH_ENTRIES)
+    ]
+
+
+async def _send(ctx: RunContext, request: VerifyRequest) -> VerifyResult:
+    """One audited call, cancellable by the kill switch."""
+    model = ctx.settings.verifier_model
+    req_hash = request_hash("verify", model, request.payload)
+    sent = {
+        "role": "verify",
+        "provider": ctx.verifier.name,
+        "model": model,
+        "request_hash": req_hash,
+        "entry_refs": [item.ref for item in request.payload.items],
+        "prompt_chars": len(render_envelope(request)),
+        "payload": request.payload.model_dump(mode="json"),
+    }
+    await _audit(ctx, "model.request", sent)
+    call = ctx.verifier.verify(request, model=model, timeout_s=MODEL_TIMEOUT_S)
+    try:
+        result = await ctx.inflight.run("model", call, label="verify")
+    except ModelError as err:
+        await _audit_response(ctx, req_hash, err.code, None)
+        raise
+    await _audit_response(ctx, req_hash, "ok", result)
+    return result
+
+
+async def _audit_response(
+    ctx: RunContext, req_hash: str, outcome: str, result: VerifyResult | None
+) -> None:
+    """The full parsed output is kept, so every dropped answer stays on record."""
+    answered = result.usage.model.removeprefix(REPLAY_LABEL_PREFIX) if result else None
+    payload = {
+        "role": "verify",
+        "request_hash": req_hash,
+        "outcome": outcome,
+        "usage": result.usage.model_dump(mode="json") if result else None,
+        "fallback_used": bool(result) and answered != ctx.settings.verifier_model,
+        "output": result.output.model_dump(mode="json") if result else None,
+    }
+    await _audit(ctx, "model.response", payload)
+
+
+async def _send_with_repeat(ctx: RunContext, request: VerifyRequest) -> VerifyResult:
+    try:
+        return await _send(ctx, request)
+    except ModelSchemaError:
+        return await _send(ctx, request)  # exactly one repeat of the identical request
+
+
+async def _ask(ctx: RunContext, request: VerifyRequest, answers: list[Answer]) -> None:
+    """Append the answers to `request`, halving it for as long as the output is truncated.
+
+    A single entry that still truncates stays unverified (ASM section 5). `answers` keeps
+    what was already paid for when a later call fails.
+    """
+    try:
+        result = await _send_with_repeat(ctx, request)
+    except ModelOutputTruncated:
+        items = request.payload.items
+        if len(items) == 1:
+            return
+        middle = (len(items) + 1) // 2
+        for half in (items[:middle], items[middle:]):
+            payload = request.payload.model_copy(update={"items": half})
+            part = VerifyRequest(meta=new_meta(ctx.run_id), payload=payload)
+            await _ask(ctx, part, answers)
+        return
+    answers.append((request, result))
+
+
+def _answered(answers: list[Answer]) -> dict[str, ModelVerification]:
+    """First verification per ref. A ref the request did not ask about is dropped."""
+    found: dict[str, ModelVerification] = {}
+    for request, result in answers:
+        asked = {item.ref for item in request.payload.items}
+        for verification in result.output.verifications:
+            if verification.ref in asked:
+                found.setdefault(verification.ref, verification)
+    return found
+
+
+async def _audit_injection(ctx: RunContext, found: dict[str, ModelVerification]) -> None:
+    observed = [ref for ref, answer in found.items() if answer.untrusted_instruction_observed]
+    if observed:
+        await _audit(ctx, "injection.observed", {"entry_refs": observed})
+
+
+def _results(
+    ids: dict[str, str], found: dict[str, ModelVerification], flagged: dict[str, Label]
+) -> tuple[VerificationResult, ...]:
+    """An entry without an answer gets no result: it was not verified."""
+    return tuple(
+        VerificationResult(
+            entry_id=entry_id,
+            verifier_label=found[ref].label,
+            agrees=found[ref].label == flagged[entry_id],
+        )
+        for ref, entry_id in ids.items()
+        if ref in found
+    )
+
 
 async def run(ctx: RunContext) -> VerifyStageOutput:
-    classified = ctx.output("CLASSIFYING", ClassifyStageOutput)
-    flagged = {v.entry_id: v.label for v in classified.verdicts if v.label in FLAGGED_LABELS}
-    if not flagged:
-        return VerifyStageOutput(results=(), usage=(), failed=False)
-    entries = ctx.output("EXTRACTING", ExtractOutput).base_entries
-    ids = {f"e{i}": e for i, e in enumerate(entries, 1) if e.entry_id in flagged}
-    snapshot = ctx.output("SNAPSHOTTING", Snapshot)
-    payload = VerifyPayload(
-        items=tuple(VerifyItem(ref=r, entry=entry_for_model(r, e)) for r, e in ids.items()),
-        changed_files=snapshot.changed_files,
-        diff_excerpt=snapshot.diff_excerpt,
+    bundle = ctx.output("EVIDENCE", EvidenceBundle)
+    flagged = _flagged(ctx.output("CLASSIFYING", ClassifyStageOutput), bundle)
+    batches = _requests(ctx, bundle, flagged)
+    ids = {ref: entry_id for _, ref_map in batches for ref, entry_id in ref_map.items()}
+    answers: list[Answer] = []
+    failed = False
+    try:
+        for request, _ in batches:
+            await _ask(ctx, request, answers)
+    except ModelRetryableError:
+        raise
+    except ModelError:
+        failed = True  # no verifier, no model-sourced repair (ASM section 4.3)
+    found = _answered(answers)
+    await _audit_injection(ctx, found)
+    return VerifyStageOutput(
+        results=() if failed else _results(ids, found, flagged),
+        usage=tuple(result.usage for _, result in answers),
+        failed=failed,
     )
-    meta = RequestMeta(run_id=ctx.run_id, nonce=secrets.token_hex(NONCE_BYTES))
-    result = await ctx.inflight.run(
-        "model",
-        ctx.verifier.verify(
-            VerifyRequest(meta=meta, payload=payload),
-            model=ctx.settings.verifier_model,
-            timeout_s=MODEL_TIMEOUT_S,
-        ),
-        label="verify",
-    )
-    results = tuple(
-        VerificationResult(
-            entry_id=ids[v.ref].entry_id,
-            verifier_label=v.label,
-            agrees=v.label == flagged[ids[v.ref].entry_id],
-        )
-        for v in result.output.verifications
-        if v.ref in ids
-    )
-    return VerifyStageOutput(results=results, usage=(result.usage,), failed=False)
