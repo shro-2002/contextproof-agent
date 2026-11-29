@@ -57,7 +57,8 @@ CREATE TABLE model_calls (
   cost_usd      REAL NOT NULL DEFAULT 0,
   outcome       TEXT NOT NULL CHECK (outcome IN ('reserved','ok','retryable_error','permanent_error','refusal','truncated','schema_error','replay_miss','budget_exceeded','price_unknown','cancelled')),
   started_at    TEXT NOT NULL,
-  finished_at   TEXT
+  finished_at   TEXT,
+  dispatched    INTEGER -- NULL legacy (never rewritten), 0 reserved only, 1 handed to the SDK
 );
 CREATE INDEX idx_model_calls_day ON model_calls(started_at);
 

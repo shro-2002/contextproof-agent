@@ -6,6 +6,8 @@ from pathlib import Path
 
 SCHEMA_VERSION = 1
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+# Columns added after version 1 shipped. Adding a nullable column rewrites no row.
+ADDED_COLUMNS = (("model_calls", "dispatched", "INTEGER"),)
 
 
 def _statements(script: str) -> Iterator[str]:
@@ -27,8 +29,17 @@ def _current_version(conn: sqlite3.Connection) -> int | None:
     return conn.execute("SELECT version FROM schema_version").fetchone()[0]
 
 
+def _add_missing_columns(conn: sqlite3.Connection) -> None:
+    """Existing rows read NULL in a new column; nothing is back-filled."""
+    for table, column, kind in ADDED_COLUMNS:
+        present = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in present:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+
+
 def apply_schema(conn: sqlite3.Connection, now: str) -> int:
     if (version := _current_version(conn)) is not None:
+        _add_missing_columns(conn)
         return version
     for statement in _statements(SCHEMA_PATH.read_text(encoding="utf-8")):
         conn.execute(statement)
