@@ -14,24 +14,37 @@ LOCAL_CLASS = "contextproof_agent.forge.local:LocalForge"
 GITHUB_CLASS = "contextproof_agent.forge.github:GitHubForge"
 LOCAL_OWNER = "local"
 LOCAL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,100}")
-LOCAL_REPOS_DIR = Path("var/local-repos")
 DEMO_REPO_DIR = Path("examples/demo-repo")
 
 
-def local_repo_dirs(allowlist: Sequence[str]) -> dict[str, Path]:
-    """Directory of each allowlisted `local/<name>` repository.
+def _demo_dir() -> Path | None:
+    demo = DEMO_REPO_DIR.parent.resolve() / DEMO_REPO_DIR.name
+    return demo if demo.resolve() == demo else None
 
-    Provisional rule awaiting the architect (DATA_ARCHITECTURE section 1): the demo
-    repository under `examples/`, every other one under `var/local-repos/`.
-    """
-    found = {}
-    for full_name in allowlist:
-        owner, _, name = full_name.partition("/")
-        if owner != LOCAL_OWNER or name in {".", ".."} or not LOCAL_NAME.fullmatch(name):
-            continue
-        is_demo = full_name == LOCAL_DEMO_REPO
-        found[full_name] = DEMO_REPO_DIR if is_demo else LOCAL_REPOS_DIR / name
-    return found
+
+def _mapped_dir(full_name: str, root: Path) -> Path | None:
+    """The real directory of `local/<name>`, or None when the name or its target is refused."""
+    owner, _, name = full_name.partition("/")
+    if owner != LOCAL_OWNER or name in {".", ".."} or not LOCAL_NAME.fullmatch(name):
+        return None
+    candidate = root / name
+    # A dangling link counts as present: it is refused, never replaced by the demo.
+    is_present = candidate.exists() or candidate.is_symlink()
+    if full_name == LOCAL_DEMO_REPO and not is_present:
+        return _demo_dir()
+    try:
+        real_root, real = root.resolve(), candidate.resolve()
+    except (OSError, RuntimeError):  # a link loop
+        return None
+    return real if real != real_root and real.is_relative_to(real_root) else None
+
+
+def local_repo_dirs(allowlist: Sequence[str], root: Path) -> dict[str, Path]:
+    """Directory of each allowlisted `local/<name>` repository (LLD section 13,
+    `local_repo_root`): `<root>/<name>`, and `examples/demo-repo` for `local/demo-repo`
+    unless `<root>/demo-repo` exists. Links leaving the root are refused."""
+    mapped = {full_name: _mapped_dir(full_name, root) for full_name in allowlist}
+    return {full_name: path for full_name, path in mapped.items() if path}
 
 
 def _load(target: str) -> type:
@@ -48,6 +61,6 @@ def _load(target: str) -> type:
 def make_forge(settings: Settings, **deps: object) -> ForgePort:
     """`deps`: `db` and `inflight` for local mode, `egress` for GitHub mode."""
     if settings.mode == "local":
-        repo_dirs = local_repo_dirs(settings.repo_allowlist)
+        repo_dirs = local_repo_dirs(settings.repo_allowlist, settings.local_repo_root)
         return _load(LOCAL_CLASS)(deps["db"], repo_dirs, deps["inflight"])
     return _load(GITHUB_CLASS)(deps["egress"], settings.github_token.get_secret_value())

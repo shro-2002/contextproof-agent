@@ -284,13 +284,35 @@ async def test_find_open_prs_by_head_prefix(db, repo):
     assert await forge.find_open_prs_by_head_prefix(REPO, prefix) == (urls[0],)
 
 
-def test_local_repo_dirs_follow_the_documented_layout():
-    dirs = local_repo_dirs(("local/demo-repo", "local/notes", "acme/notes", "local/.."))
+def test_local_repo_mapping_root_and_demo(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "root"
+    names = ("local/trap-01", "local/demo-repo", "acme/notes")
 
-    assert dirs == {
-        "local/demo-repo": Path("examples/demo-repo"),
-        "local/notes": Path("var/local-repos/notes"),
+    without_demo = local_repo_dirs(names, root)
+    (root / "demo-repo").mkdir(parents=True)
+
+    assert without_demo == {
+        "local/trap-01": root / "trap-01",
+        "local/demo-repo": tmp_path / "examples" / "demo-repo",
     }
+    assert local_repo_dirs(names, root)["local/demo-repo"] == root / "demo-repo"
+
+
+async def test_factory_uses_the_configured_root(db, tmp_path):
+    repo = await make_git_repo(tmp_path / "root", HISTORY, name="trap-01")
+    settings = load_settings(
+        {
+            "GITHUB_WEBHOOK_SECRET": SECRET,
+            "CPA_LOCAL_REPO_ROOT": str(tmp_path / "root"),
+            "CPA_REPO_ALLOWLIST": "local/trap-01",
+        }
+    )
+
+    forge = make_forge(settings, db=db, inflight=InFlightRegistry(not_engaged))
+
+    trap = RepoRef(owner="local", name="trap-01")
+    assert await forge.get_ref_sha(trap, "feature") == repo.heads["feature"]
 
 
 async def test_factory_builds_a_local_forge(db, repo):
@@ -370,14 +392,52 @@ async def test_cli_repeat_reuses_the_pull_request(cli_app):
     assert first == second
 
 
-def test_cli_refuses_a_directory_outside_the_layout(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("given", ["elsewhere/notes", "var/local-repos/unlisted"])
+def test_open_pr_repo_must_match_mapping(tmp_path, monkeypatch, capsys, given):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CPA_DB_PATH", str(tmp_path / "cli.db"))
     monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", SECRET)
-    args = argparse.Namespace(repo=tmp_path / "elsewhere", head="feature", base="main")
+    monkeypatch.setenv("CPA_REPO_ALLOWLIST", "local/notes")
+    monkeypatch.delenv("CPA_LOCAL_REPO_ROOT", raising=False)
+    args = argparse.Namespace(repo=Path(given), head="feature", base="main")
 
-    assert local_cli.run_open_pr(args) == local_cli.EXIT_REFUSED
-    assert "var/local-repos/elsewhere" in capsys.readouterr().err
+    assert local_cli.run_open_pr(args) == 2
+
+    name = Path(given).name
+    expected = tmp_path / "var" / "local-repos" / name
+    assert str(expected) in capsys.readouterr().err
+    assert not (tmp_path / "cli.db").exists()
+
+
+async def test_snapshot_stage_emits_snapshot_taken(cli_app):
+    repo, settings, runtime, transport = cli_app
+    job_id = await local_cli.post_synthetic_pr(
+        settings, repo.path, "feature", "main", transport=transport
+    )
+
+    for _ in range(5):
+        await runtime.worker.run_once()
+        if (await runtime.jobs.get(job_id)).state == "DONE":
+            break
+
+    (event,) = [e for e in runtime.audit.events if e.type == "snapshot.taken"]
+    assert (event.actor, event.run_id) == ("system", job_id)
+    main, head = repo.heads["main"], repo.heads["feature"]
+    assert event.payload == {
+        "base_sha": main,
+        "merge_base_sha": main,
+        "head_sha": head,
+        "default_branch_sha": main,
+        "changed_files": 1,
+        "changeset_too_large": False,
+        "diff_chars": event.payload["diff_chars"],
+        "diff_truncated": False,
+        "instruction_files": ["AGENTS.md"],
+        "skipped_non_regular": 0,
+        "oversized_files": 0,
+    }
+    assert event.payload["diff_chars"] > 0
+    assert "scripts/test.sh" not in str(event.payload)
 
 
 def test_local_repo_root_setting(tmp_path):

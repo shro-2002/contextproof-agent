@@ -21,6 +21,7 @@ from contextproof_agent.security.egress import EgressClient
 from contextproof_agent.store.db import Database
 
 EXIT_REFUSED = 1
+EXIT_WRONG_REPO = 2
 ACCEPTED = 202
 DEFAULT_BRANCH = "main"
 FIND_PR = (
@@ -37,14 +38,23 @@ class Refused(ContextProofError):
     code = "LOCAL_PR_REFUSED"
 
 
-def _repo_name(repo_dir: Path) -> str:
-    """`local/<dirname>`, only for a directory where the server will look for it."""
-    full_name = f"{LOCAL_OWNER}/{repo_dir.resolve().name}"
-    expected = local_repo_dirs((full_name,)).get(full_name)
-    if expected is None or expected.resolve() != repo_dir.resolve():
-        where = expected or "var/local-repos/<name>"
-        raise Refused(f"--repo must be {where}; the server finds repositories only there")
-    if not is_repo_root(repo_dir):
+class WrongRepo(Refused):
+    code = "LOCAL_PR_WRONG_REPO"
+
+
+def _repo_name(settings: Settings, repo_dir: Path) -> str:
+    """The allowlisted `local/<name>` whose mapped directory is `repo_dir`."""
+    mapped = local_repo_dirs(settings.repo_allowlist, settings.local_repo_root)
+    real = repo_dir.resolve()
+    full_name = next((name for name, path in mapped.items() if path == real), None)
+    if full_name is None:
+        fallback = settings.local_repo_root.resolve() / real.name
+        expected = mapped.get(f"{LOCAL_OWNER}/{real.name}", fallback)
+        raise WrongRepo(
+            f"--repo must be {expected}, the directory of an allowlisted local/<name>;"
+            " the server finds repositories only there"
+        )
+    if not is_repo_root(real):
         raise Refused(f"{repo_dir} is not a git repository")
     return full_name
 
@@ -84,7 +94,7 @@ async def _record_pr(settings: Settings, repo: str, head: str, base: str) -> tup
 
 async def _payload(settings: Settings, repo_dir: Path, head: str, base: str) -> dict:
     """The minimal GitHub-shaped `pull_request` event."""
-    repo = _repo_name(repo_dir)
+    repo = _repo_name(settings, repo_dir)
     head_sha = await _branch_sha(repo_dir, head)
     base_sha = await _branch_sha(repo_dir, base)
     fork_point = await _git(repo_dir, "merge-base", base_sha, head_sha)
@@ -138,7 +148,7 @@ def run_open_pr(args: argparse.Namespace) -> int:
         job_id = asyncio.run(post_synthetic_pr(settings, args.repo, args.head, args.base))
     except ContextProofError as err:
         print(f"cannot open the pull request: {err}", file=sys.stderr)
-        return EXIT_REFUSED
+        return EXIT_WRONG_REPO if isinstance(err, WrongRepo) else EXIT_REFUSED
     print(f"queued {job_id}", flush=True)
     return 0
 

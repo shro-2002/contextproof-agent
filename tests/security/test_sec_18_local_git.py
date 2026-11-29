@@ -11,6 +11,7 @@ import pytest
 from contextproof_agent.actions.inflight import InFlightRegistry
 from contextproof_agent.domain.errors import ActionCancelled, PolicyViolation
 from contextproof_agent.domain.models import RepoRef, Trigger
+from contextproof_agent.forge.factory import local_repo_dirs
 from contextproof_agent.forge.local import LocalForge
 from contextproof_agent.store.db import Database
 from tests.helpers.git_repo import Commit, Submodule, Symlink, make_git_repo
@@ -206,3 +207,29 @@ async def test_git_reads_inside_a_stage_are_cancellable_children(
 
     with pytest.raises(ActionCancelled):
         await caller
+
+
+def test_local_repo_mapping_rejects_escape(tmp_path):
+    root, outside = tmp_path / "root", tmp_path / "outside-repo"
+    (root / "real").mkdir(parents=True)
+    outside.mkdir()
+    (root / "escape").symlink_to(outside)
+    (root / "demo-repo").symlink_to(tmp_path / "missing")  # dangling: refused, not replaced
+    (root / "self").symlink_to(root)
+    (root / "alias").symlink_to(root / "real")
+    (root / "loop").symlink_to(root / "loop")
+    names = (
+        "local/../x", "local/..", "local/.", "local/a b", "local/a/b", f"local/{'x' * 101}",
+        "local/escape", "local/demo-repo", "local/self", "local/alias",
+        "local/loop",
+    )  # fmt: skip
+
+    assert local_repo_dirs(names, root) == {"local/alias": root / "real"}
+
+
+def test_local_demo_repo_link_is_refused(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "examples").mkdir()
+    (tmp_path / "examples" / "demo-repo").symlink_to(tmp_path)
+
+    assert local_repo_dirs(("local/demo-repo",), tmp_path / "root") == {}
