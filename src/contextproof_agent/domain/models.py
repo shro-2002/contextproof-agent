@@ -264,6 +264,7 @@ class VerifyStageOutput(FrozenModel):
     results: tuple[VerificationResult, ...]
     usage: tuple[ModelUsage, ...]
     failed: bool
+    independent: bool = True  # False once the classifier's model verified (ADR-025)
 
 
 class PlanOutput(FrozenModel):
