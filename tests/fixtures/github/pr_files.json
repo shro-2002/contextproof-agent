@@ -1,0 +1,18 @@
+[
+  {
+    "filename": "src/app.py",
+    "status": "modified",
+    "patch": "@@ -1 +1 @@\n-old = 1\n+new = 2"
+  },
+  {
+    "filename": "tools/test.sh",
+    "status": "renamed",
+    "previous_filename": "scripts/test.sh",
+    "patch": "@@ -1 +1 @@\n-echo a\n+echo b"
+  },
+  {
+    "filename": "AGENTS.md",
+    "status": "modified",
+    "patch": "@@ -1 +1 @@\n-Old rule.\n+New rule."
+  }
+]

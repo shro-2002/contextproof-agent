@@ -1,0 +1,13 @@
+{
+  "number": 7,
+  "html_url": "https://github.com/octo/sandbox/pull/7",
+  "head": {
+    "ref": "feature/rename-script",
+    "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "repo": {
+      "full_name": "octo/sandbox"
+    }
+  },
+  "changed_files": 3,
+  "state": "open"
+}
