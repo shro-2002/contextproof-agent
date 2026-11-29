@@ -443,3 +443,57 @@ async def test_replay_miss_fails_the_stage_without_raising(db, tmp_path):  # noq
 
     assert (output.results, output.failed) == ((), True)
     assert [row["outcome"] for row in await ledger(db)] == ["replay_miss"]
+
+
+class AnsweredBy(FakeVerifier):
+    """Reports the given answering model for each call in turn; the last one repeats."""
+
+    def __init__(self, *models: str, steps: tuple = ()) -> None:
+        super().__init__(*steps)
+        self.models = models
+
+    async def verify(self, req, *, model, timeout_s):
+        result = await super().verify(req, model=model, timeout_s=timeout_s)
+        answered = self.models[min(len(self.requests), len(self.models)) - 1]
+        usage = result.usage.model_copy(update={"model": answered})
+        return result.model_copy(update={"usage": usage})
+
+
+@pytest.mark.parametrize(
+    ("models", "independent"),
+    [
+        ((MODEL,), True),
+        ((f"replay of {MODEL}",), True),
+        (("claude-sonnet-5-5",), False),  # refusal retry or fallback
+        (("replay of claude-sonnet-5-5",), False),  # the same, recorded
+        ((MODEL, "claude-sonnet-5-5"), False),  # one batch is enough
+        (("claude-sonnet-5-5", MODEL), False),
+    ],
+)
+async def test_verify_output_independent_false_after_classifier_answers(
+    db,  # noqa: F811
+    models,
+    independent,
+):
+    output = await verify.run(stage(db, AnsweredBy(*models), entries_(14)))
+
+    assert output.independent is independent
+
+
+async def test_failed_stage_still_reports_classifier_answers(db):  # noqa: F811
+    failing_second = (agree_all, ModelPermanentError("bad request"))
+    provider = AnsweredBy("claude-sonnet-5-5", steps=failing_second)
+
+    output = await verify.run(stage(db, provider, entries_(14)))
+
+    assert (output.failed, output.independent) == (True, False)
+
+
+@pytest.mark.parametrize("count", [0, 1])
+async def test_same_configured_model_is_not_independent(db, count):  # noqa: F811
+    config = settings(CPA_VERIFIER_MODEL="claude-sonnet-5-5")
+    ctx = stage(db, FakeVerifier(), entries_(count), config=config)
+
+    output = await verify.run(ctx)
+
+    assert output.independent is False

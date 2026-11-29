@@ -5,6 +5,7 @@ The verifier is a quality control against random classifier error, never a secur
 boundary. `ModelRetryableError` and cancellation propagate: the worker retries or halts.
 """
 
+from contextproof_agent.config import Settings
 from contextproof_agent.domain.errors import (
     ModelError,
     ModelOutputTruncated,
@@ -16,6 +17,7 @@ from contextproof_agent.domain.models import (
     EvidenceBundle,
     ExtractOutput,
     Label,
+    ModelUsage,
     Snapshot,
     VerificationResult,
     VerifyStageOutput,
@@ -103,16 +105,29 @@ async def _audit_response(
     ctx: RunContext, req_hash: str, outcome: str, result: VerifyResult | None
 ) -> None:
     """The full parsed output is kept, so every dropped answer stays on record."""
-    answered = result.usage.model.removeprefix(REPLAY_LABEL_PREFIX) if result else None
+    fallback = bool(result) and _answering_model(result.usage) != ctx.settings.verifier_model
     payload = {
         "role": "verify",
         "request_hash": req_hash,
         "outcome": outcome,
         "usage": result.usage.model_dump(mode="json") if result else None,
-        "fallback_used": bool(result) and answered != ctx.settings.verifier_model,
+        "fallback_used": fallback,
         "output": result.output.model_dump(mode="json") if result else None,
     }
     await _audit(ctx, "model.response", payload)
+
+
+def _answering_model(usage: ModelUsage) -> str:
+    """The model id that answered, whether live or recorded."""
+    return usage.model.removeprefix(REPLAY_LABEL_PREFIX)
+
+
+def _is_independent(settings: Settings, usage: tuple[ModelUsage, ...]) -> bool:
+    """False if the classifier's model verifies: configured so, or answering after a
+    refusal retry or fallback (ADR-025).
+    """
+    verifiers = {settings.verifier_model, *map(_answering_model, usage)}
+    return settings.classifier_model not in verifiers
 
 
 async def _send_with_repeat(ctx: RunContext, request: VerifyRequest) -> VerifyResult:
@@ -191,8 +206,10 @@ async def run(ctx: RunContext) -> VerifyStageOutput:
         failed = True  # no verifier, no model-sourced repair (ASM section 4.3)
     found = _answered(answers)
     await _audit_injection(ctx, found)
+    usage = tuple(result.usage for _, result in answers)
     return VerifyStageOutput(
         results=() if failed else _results(ids, found, flagged),
-        usage=tuple(result.usage for _, result in answers),
+        usage=usage,
         failed=failed,
+        independent=_is_independent(ctx.settings, usage),
     )
