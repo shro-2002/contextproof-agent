@@ -90,12 +90,12 @@ def _is_verifier_independent(settings: Settings) -> bool:
 
 
 def _build_forge(
-    make_forge: Callable[..., ForgePort], settings: Settings, audit: AuditLog
+    make_forge: Callable[..., ForgePort], settings: Settings, **deps: object
 ) -> tuple[ForgePort, EgressClient]:
     # No `loopback_port`: forge and SDK clients never reach the local server.
     hosts = DEFAULT_ALLOWED_HOSTS | frozenset(settings.egress_extra_hosts)
-    egress = EgressClient(hosts, audit=audit)
-    return make_forge(settings, egress=egress, audit=audit), egress
+    egress = EgressClient(hosts, audit=deps["audit"])
+    return make_forge(settings, egress=egress, **deps), egress
 
 
 def _trace_export(db: Database, settings: Settings) -> Callable[[str], Awaitable[object]] | None:
@@ -116,14 +116,14 @@ def build_runtime(
     db.migrate()
     audit = AuditLog(db, settings.secret_values())
     prepare_ledger(db, audit, settings)
-    egress = None
-    if make_forge:
-        forge, egress = _build_forge(make_forge, settings, audit)
     classifier = MeteredProvider(classifier, db, audit, settings)
     verifier = MeteredProvider(verifier, db, audit, settings)
     actions, control = ActionStore(db), ControlStore(db)
     inflight = InFlightRegistry(kill_state_reader(control))
     close_admission_at_startup(control, inflight)
+    egress = None
+    if make_forge:  # after the registry: LocalForge runs git under the kill switch
+        forge, egress = _build_forge(make_forge, settings, audit=audit, db=db, inflight=inflight)
     killswitch = KillSwitch(control, inflight, audit)
     gateway = ActionGateway(forge, actions, control, audit, settings, inflight)
     independent = _is_verifier_independent(settings)
