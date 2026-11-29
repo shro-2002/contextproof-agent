@@ -19,7 +19,7 @@ Sizes: S 1.5 h, M 3.5 h, L 7 h of Sonnet time including tests.
 | WP-09 | Kill switch and in-flight child-task registry | 2 Runtime | P0 | M | 02 | done |
 | WP-10 | Action gateway with truthful cancellation and reconciliation | 2 Runtime | P0 | L | 09, 13 | done |
 | WP-11 | Runtime: transitions, retries, restart, supersession, rerun | 2 Runtime | P0 | L | 02, 09 | done |
-| WP-12 | Dashboard, SSE, control API | 2 Runtime | P0 | M | 08, 09 | todo |
+| WP-12 | Dashboard, SSE, control API | 2 Runtime | P0 | M | 08, 09 | done |
 | WP-13 | Egress, redaction, safe rendering | 3 Edges | P0 | M | 01 | done |
 | WP-14 | LocalForge (async isolated git, plumbing commits) | 3 Edges | P0 | L | 02, 03 | done |
 | WP-15 | Webhook ingress hardening | 3 Edges | P0 | S | 02 | done |
@@ -66,6 +66,7 @@ Recorded by the merging session. All results are from `main` at `ee1511e`, 2026-
 | WP-05 | `445694f`, `35b1a9c` | gates on main: 1908 passed, G4 577; fail-closed spec gaps await architect |
 | WP-19 | `03ea3f1` | gates on main: 1947 passed, G4 577; verifier-fallback independence not reported |
 | WP-14 | up to `1140a0d` | gates on main: 2001 passed, G4 594; `local.py` over the 300-line convention |
+| WP-12 | up to `40aa05f` | pre-merge gates all passed (2147, G4 691); post-merge full suite failed 3 subprocess tests from the macOS hidden-.pth fault, rerun on the same commit passed 2147 |
 
 Gates on `main`: ruff clean; 180 tests passed; G4 `tests/security` 35 passed (SEC-12a, SEC-18 hostile configuration); gitleaks and token-pattern scan clean; 37 black-box probes passed; 19 of 19 removed protections caused a test failure; clean clone 180 passed. Advisory mypy: 15 findings, all gateway parameter narrowing (WP-10 AC15).
 
