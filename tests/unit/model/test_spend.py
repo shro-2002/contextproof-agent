@@ -105,3 +105,30 @@ async def test_spend_includes_reservations_and_ignores_refused_calls(isolated_cw
     assert await run_cli("spend", "held.db") == 0
 
     assert "held.db: $0.2500 (1 live calls)" in capsys.readouterr().out
+
+
+async def test_spend_reports_settled_held_total(isolated_cwd, capsys):
+    path = isolated_cwd / "states.db"
+    database = Database(path)
+    database.migrate()
+    job = await new_job(database)
+    held = [("reserved", 0.25, 0), ("reserved", 0.125, 1), ("permanent_error", 0.0625, None)]
+    for number, (outcome, cost, dispatched) in enumerate(held):
+        await seed_call(
+            database, job, cost, outcome=outcome, dispatched=dispatched,
+            started_at=f"2026-11-28T09:0{number}:00Z",
+        )  # fmt: skip
+    answered = (
+        "INSERT INTO model_calls (call_id, job_id, role, provider, model, request_hash,"
+        " input_tokens, output_tokens, cost_usd, outcome, started_at, dispatched)"
+        " VALUES ('call-ok', ?, 'classify', 'anthropic', ?, 'h', 100, 20, 0.5, 'ok',"
+        " '2026-11-28T08:00:00Z', 1)"
+    )
+    await database.write(lambda conn: conn.execute(answered, (job, SONNET)))
+    database.close()
+
+    assert await run_cli("spend", "states.db", "states.db") == 0
+    out = capsys.readouterr().out
+
+    assert "states.db: $0.9375 (4 live calls) settled $0.5000, held $0.4375" in out
+    assert "total live spend: $0.9375 (1 databases) settled $0.5000, held $0.4375" in out

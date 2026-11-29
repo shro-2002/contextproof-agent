@@ -30,6 +30,7 @@ from contextproof_agent.store.jobs import JobStore
 
 SONNET = "claude-sonnet-5-5"
 HAIKU = "claude-haiku-5-5"
+OPUS = "claude-opus-5-5"
 CHANGED = (ChangedFile(path="tools/test.sh", status="renamed", previous_path="scripts/test.sh"),)
 
 
@@ -120,6 +121,7 @@ class FakeProvider:
 
     name = "anthropic"
     supports = frozenset({"classify", "verify"})
+    marks_dispatch = False
 
     def __init__(self, error: BaseException | None = None, answer: str = SONNET, cost=0.003):
         self.error, self.answer, self.cost = error, answer, cost
@@ -142,16 +144,21 @@ class FakeProvider:
 
 
 def expected_estimate(req, model: str = SONNET) -> float:
-    """What admission reserves for `req` (MPI section 3 step 2)."""
+    """What admission reserves for `req`: two attempts when server fallback applies."""
     chars = len(req.payload.model_dump_json())
-    return estimate_usd(price_for(model), chars, MAX_OUTPUT_TOKENS)
+    attempts = 2 if model == SONNET else 1
+    return attempts * estimate_usd(price_for(model), chars, MAX_OUTPUT_TOKENS)
 
 
-async def seed_call(db, job_id, cost, *, outcome="ok", started_at="2026-11-28T08:00:00Z"):
-    row = (f"call-{job_id}-{started_at}-{cost}", job_id, SONNET, cost, outcome, started_at)
+async def seed_call(
+    db, job_id, cost, *, outcome="ok", started_at="2026-11-28T08:00:00Z", dispatched=None
+):
+    call_id = f"call-{job_id}-{started_at}-{cost}"
+    row = (call_id, job_id, SONNET, cost, outcome, started_at, dispatched)
     query = (
         "INSERT INTO model_calls (call_id, job_id, role, provider, model, request_hash,"
-        " cost_usd, outcome, started_at) VALUES (?, ?, 'classify', 'anthropic', ?, 'h', ?, ?, ?)"
+        " cost_usd, outcome, started_at, dispatched)"
+        " VALUES (?, ?, 'classify', 'anthropic', ?, 'h', ?, ?, ?, ?)"
     )
     await db.write(lambda conn: conn.execute(query, row))
 

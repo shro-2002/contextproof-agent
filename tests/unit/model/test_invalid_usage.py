@@ -221,7 +221,12 @@ class LivelyBad(ScriptedProvider):
 )
 async def test_non_finite_usage_leaves_a_reloadable_classify_checkpoint(tmp_path, build, degraded):
     settings = load_settings(
-        {"GITHUB_WEBHOOK_SECRET": SECRET, "CPA_DB_PATH": str(tmp_path / "usage.db")}
+        {
+            "GITHUB_WEBHOOK_SECRET": SECRET,
+            "CPA_DB_PATH": str(tmp_path / "usage.db"),
+            # Room for the one repeat of a schema error: each Sonnet attempt holds $0.32.
+            "CPA_MAX_RUN_COST_USD": "1.0",
+        }
     )
     runtime = build_runtime(settings, forge=FakeForge(make_snapshot()), provider=LivelyBad(build))
     body = webhook_body()

@@ -10,6 +10,9 @@ from typing import NamedTuple
 
 TOKENS_PER_PRICE_UNIT = 1_000_000
 CHARS_PER_TOKEN = 4
+# Models with server-side refusal fallback (MPI 5.1); the registry re-exports this.
+SERVER_FALLBACK_MODELS = frozenset({"claude-sonnet-5-5"})
+FALLBACK_ATTEMPTS = 2
 
 
 class Price(NamedTuple):
@@ -46,3 +49,25 @@ def cost_usd(price: Price, input_tokens: float, output_tokens: float) -> float:
 def estimate_usd(price: Price, prompt_chars: int, max_output_tokens: int) -> float:
     """Pre-dispatch estimate (MPI section 3): prompt characters / 4, output at its maximum."""
     return cost_usd(price, prompt_chars / CHARS_PER_TOKEN, max_output_tokens)
+
+
+def reservation_usd(
+    model: str,
+    prompt_chars: int,
+    max_output_tokens: int,
+    extra: Mapping[str, tuple[float, float]] = MappingProxyType({}),
+) -> float | None:
+    """What admission holds for one call; None if the model has no price.
+
+    A fallback-enabled call holds two attempts at the dearest input and output prices
+    among the requested model and `SERVER_FALLBACK_MODELS`.
+    """
+    price = price_for(model, extra)
+    if price is None:
+        return None
+    if model not in SERVER_FALLBACK_MODELS:
+        return estimate_usd(price, prompt_chars, max_output_tokens)
+    targets = (price_for(target, extra) for target in SERVER_FALLBACK_MODELS)
+    chain = [price, *(target for target in targets if target)]
+    dearest = Price(*(max(column) for column in zip(*chain, strict=True)))
+    return FALLBACK_ATTEMPTS * estimate_usd(dearest, prompt_chars, max_output_tokens)

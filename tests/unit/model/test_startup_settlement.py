@@ -20,7 +20,7 @@ from tests.unit.model.support import (
 
 
 async def test_reserved_row_at_startup_settles_to_its_estimate(db, audit, make_settings, job_id):
-    await seed_call(db, job_id, 0.16, outcome="reserved")
+    await seed_call(db, job_id, 0.16, outcome="reserved", dispatched=1)
     await seed_call(db, job_id, 0.05, outcome="ok", started_at="2026-11-28T08:30:00Z")
 
     assert prepare_ledger(db, audit, make_settings()) == 1
@@ -49,7 +49,10 @@ async def test_owner_prices_are_audited_at_startup(db, audit, make_settings):
 async def test_live_call_relabelled_by_another_startup_still_settles(
     db, audit, make_settings, job_id
 ):
-    """A second process starting mid-call must not freeze the first process's cost."""
+    """A second process starting mid-call must not freeze the first process's cost.
+
+    The provider here does not mark dispatch, so the meter marked it before sending.
+    """
     settings = make_settings()
 
     class RestartedElsewhere(FakeProvider):
@@ -75,7 +78,7 @@ def settings(tmp_path):
 async def test_build_runtime_settles_stale_reservations_and_meters_both_roles(settings):
     first = build_runtime(settings, forge=FakeForge(make_snapshot()), provider=ScriptedProvider())
     job = await new_job(first.db)
-    await seed_call(first.db, job, 0.16, outcome="reserved")
+    await seed_call(first.db, job, 0.16, outcome="reserved", dispatched=1)
     first.close()
 
     second = build_runtime(settings, forge=FakeForge(make_snapshot()), provider=ScriptedProvider())

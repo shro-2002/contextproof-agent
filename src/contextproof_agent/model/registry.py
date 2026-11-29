@@ -10,6 +10,7 @@ from typing import TypeVar
 from contextproof_agent.audit.log import AuditLog
 from contextproof_agent.config import Settings
 from contextproof_agent.domain.errors import (
+    ActionCancelled,
     BudgetExceeded,
     ConfigError,
     KillSwitchEngaged,
@@ -20,8 +21,12 @@ from contextproof_agent.domain.errors import (
     ModelSchemaError,
     ReplayMiss,
 )
+from contextproof_agent.model.dispatch import OpenCall, close_call, mark_dispatched, tracking
 from contextproof_agent.model.ledger import BudgetGuard, Call
-from contextproof_agent.model.pricing import CHARS_PER_TOKEN
+from contextproof_agent.model.pricing import (
+    CHARS_PER_TOKEN,
+    SERVER_FALLBACK_MODELS,  # noqa: F401 re-exported
+)
 from contextproof_agent.model.provider import (
     ClassifyRequest,
     ClassifyResult,
@@ -32,7 +37,7 @@ from contextproof_agent.model.provider import (
     VerifyResult,
 )
 from contextproof_agent.model.replay_provider import ReplayProvider, request_hash
-from contextproof_agent.model.usage import check_usage, unbuildable_fields
+from contextproof_agent.model.usage import unbuildable_fields
 from contextproof_agent.store.db import Database
 
 # Classes are named by import string, so adding an adapter does not edit this factory.
@@ -41,8 +46,6 @@ PROVIDERS = {
     "anthropic": "contextproof_agent.model.anthropic_provider:AnthropicProvider",
 }
 PROVIDER_VARIABLES = {"classify": "CPA_CLASSIFIER_PROVIDER", "verify": "CPA_VERIFIER_PROVIDER"}
-# Models with server-side refusal fallback (MPI 5.1); membership is confirmed by WP-17's probe.
-SERVER_FALLBACK_MODELS = frozenset({"claude-sonnet-5-5"})
 MAX_OUTPUT_TOKENS = 16_000
 # These cost nothing, so they skip admission; every other provider is paid (MPI section 3).
 FREE_PROVIDERS = frozenset({"replay", "scripted"})
@@ -59,6 +62,8 @@ OUTCOMES: tuple[tuple[type[BaseException], str], ...] = (
     (asyncio.CancelledError, "cancelled"),
 )
 UNCLASSIFIED_OUTCOME = "permanent_error"
+# A call that ends one of these ways before it was sent is recorded as cancelled.
+STOPPED = (asyncio.CancelledError, KillSwitchEngaged, ActionCancelled)
 
 ResultT = TypeVar("ResultT", ClassifyResult, VerifyResult)
 
@@ -121,6 +126,10 @@ def _outcome(error: BaseException) -> str:
     return next(matches, UNCLASSIFIED_OUTCOME)
 
 
+def _unsent_outcome(error: BaseException) -> str:
+    return "cancelled" if isinstance(error, STOPPED) else UNCLASSIFIED_OUTCOME
+
+
 def _billed_usage(error: BaseException) -> ModelUsage | None:
     """A live adapter attaches `context["usage"]` when a failed call was still billed."""
     usage = getattr(error, "context", {}).get("usage")
@@ -170,64 +179,36 @@ class MeteredProvider:
             output_tokens=MAX_OUTPUT_TOKENS,
             cost_usd=0.0,
         )
-        if self.name in FREE_PROVIDERS:
-            return await self._send(call, send, estimate, held=None)
-        held = await self._reserve(call, prompt_chars)
-        estimate = estimate.model_copy(update={"cost_usd": held})
-        return await self._send(call, send, estimate, held=held)
+        is_paid = self.name not in FREE_PROVIDERS
+        if is_paid:
+            held = await self.guard.reserve(call, prompt_chars, MAX_OUTPUT_TOKENS)
+            estimate = estimate.model_copy(update={"cost_usd": held})
+        return await self._send(OpenCall(self.guard, call, estimate, prompt_chars, is_paid), send)
 
-    async def _reserve(self, call: Call, prompt_chars: int) -> float:
-        try:
-            return await self.guard.reserve(call, prompt_chars, MAX_OUTPUT_TOKENS)
-        except asyncio.CancelledError:
-            await self.guard.release(call)  # cancelled before dispatch
-            raise
-
-    async def _send(
-        self,
-        call: Call,
-        send: Callable[[], Awaitable[ResultT]],
-        estimate: ModelUsage,
-        *,
-        held: float | None,
-    ) -> ResultT:
-        """Dispatch and close the row. `held` is the reservation; None for a free provider."""
-        try:
-            result = await send()
-        except BaseException as err:  # cancellation must leave a row too
-            await self._close_failed(call, err, estimate, held)
-            raise
-        usage = await self._close(call, "ok", result.usage, estimate, held)
+    async def _send(self, current: OpenCall, send: Callable[[], Awaitable[ResultT]]) -> ResultT:
+        """Dispatch and close the row, whichever way the call ends."""
+        with tracking(current):
+            try:
+                # An adapter that cannot say when it sends is treated as having sent.
+                if not getattr(self.inner, "marks_dispatch", False):
+                    await mark_dispatched()
+                result = await send()
+            except BaseException as err:  # cancellation must leave a row too
+                await self._close_failed(current, err)
+                raise
+        usage = await close_call(current, "ok", result.usage)
         return result.model_copy(update={"usage": usage})
 
-    async def _close_failed(
-        self, call: Call, error: BaseException, estimate: ModelUsage, held: float | None
-    ) -> None:
-        if held is not None and isinstance(error, KillSwitchEngaged):
-            await self.guard.release(call)  # refused before dispatch
-            return
+    async def _close_failed(self, current: OpenCall, error: BaseException) -> None:
+        billed = _billed_usage(error)
         unbuildable = unbuildable_fields(error)
+        may_be_unsent = current.is_paid and billed is None and not unbuildable
+        if may_be_unsent and await self.guard.release(current.call, _unsent_outcome(error)):
+            return  # never dispatched
         outcome = "schema_error" if unbuildable else _outcome(error)
         # A dispatched call may have been billed, so without usage the reservation stands.
-        await self._close(call, outcome, _billed_usage(error), estimate, held)
+        await close_call(current, outcome, billed)
         if unbuildable:
+            call = current.call
             await self.guard.report_invalid(call.run_id, call.model, unbuildable)
             raise ModelSchemaError("invalid model usage") from error
-
-    async def _close(
-        self,
-        call: Call,
-        outcome: str,
-        reported: ModelUsage | None,
-        estimate: ModelUsage,
-        held: float | None,
-    ) -> ModelUsage | None:
-        """Check the usage, then finish the row. Only checked values reach the ledger."""
-        usage, invalid = check_usage(reported, estimate)
-        if held is None:
-            await self.guard.record(call, outcome, usage)
-        else:
-            await self.guard.settle(call, outcome, usage, held)
-        if invalid:
-            await self.guard.report_invalid(call.run_id, usage.model, invalid)
-        return usage

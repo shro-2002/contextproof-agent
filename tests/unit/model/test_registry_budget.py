@@ -84,7 +84,7 @@ async def test_budget_run_and_day_caps_block_call(
 
 
 async def test_guard_allows_a_call_exactly_at_the_cap(db, audit, make_settings, job_id):
-    estimate = estimate_usd(price_for(SONNET), 0, OUTPUT_TOKENS_FOR_TWO_CENTS)
+    estimate = 2 * estimate_usd(price_for(SONNET), 0, OUTPUT_TOKENS_FOR_TWO_CENTS)
     guard = BudgetGuard(db, audit, make_settings(CPA_MAX_RUN_COST_USD=str(estimate)))
 
     await guard.check(job_id, 0, OUTPUT_TOKENS_FOR_TWO_CENTS, SONNET)
@@ -107,10 +107,12 @@ async def test_run_spend_is_per_run(db, audit, make_settings, job_id):
 
 
 async def test_prompt_size_counts_towards_the_estimate(db, audit, make_settings, job_id):
-    guard = BudgetGuard(db, audit, make_settings(CPA_MAX_RUN_COST_USD="0.20"))
+    guard = BudgetGuard(db, audit, make_settings(CPA_MAX_RUN_COST_USD="0.34"))
+
+    await guard.check(job_id, 0, MAX_OUTPUT_TOKENS, SONNET)  # two attempts: $0.32
 
     with pytest.raises(BudgetExceeded):
-        await guard.check(job_id, 100_000, MAX_OUTPUT_TOKENS, SONNET)  # $0.16 + $0.05
+        await guard.check(job_id, 100_000, MAX_OUTPUT_TOKENS, SONNET)  # plus $0.10
 
 
 async def test_day_boundary_uses_utc_date(db, audit, make_settings, job_id, clock):

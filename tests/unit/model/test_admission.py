@@ -108,6 +108,7 @@ async def test_reservation_written_and_settled(db, audit, make_settings, job_id)
 
     (held,) = inner.during
     assert (held["outcome"], held["cost_usd"]) == ("reserved", expected_estimate(req))
+    assert held["dispatched"] == 1  # this provider does not mark, so the meter did
     assert held["finished_at"] is None
     (settled,) = await ledger(db)
     assert settled["call_id"] == held["call_id"]
@@ -116,7 +117,9 @@ async def test_reservation_written_and_settled(db, audit, make_settings, job_id)
 
 
 async def test_call_refused_before_dispatch_settles_to_zero(db, audit, make_settings, job_id):
-    provider = MeteredProvider(FakeProvider(KillSwitchEngaged()), db, audit, make_settings())
+    inner = FakeProvider(KillSwitchEngaged())
+    inner.marks_dispatch = True  # refused before it ever marked the call as sent
+    provider = MeteredProvider(inner, db, audit, make_settings())
 
     with pytest.raises(KillSwitchEngaged):
         await provider.classify(classify_request("e1", run_id=job_id), model=SONNET, timeout_s=1)
@@ -159,9 +162,10 @@ async def test_unpriced_fallback_never_zero_cost(
     assert row["model"] == UNKNOWN
     assert row["cost_usd"] == pytest.approx(max(requested, expected_estimate(req)))
     assert (row["cost_usd"] > expected_estimate(req)) is answered_at_requested_price
-    assert [(e.type, e.payload) for e in audit.events] == [
-        ("model.price_unknown", {"model": UNKNOWN})
-    ]
+    unknown = [("model.price_unknown", {"model": UNKNOWN})]
+    over = ["model.settle_over_reservation"] if answered_at_requested_price else []
+    assert [(e.type, e.payload) for e in audit.events][:1] == unknown
+    assert [e.type for e in audit.events][1:] == over
 
 
 @pytest.mark.parametrize("tokens", [0, -5_000])

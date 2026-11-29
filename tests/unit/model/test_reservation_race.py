@@ -18,7 +18,7 @@ from tests.unit.model.support import (
     reserve_in_child,
 )
 
-ONE_CALL_CAP = "0.25"  # above one Sonnet estimate ($0.16), below two
+ONE_CALL_CAP = "0.50"  # above one Sonnet reservation ($0.32), below two
 LOCK_HOLD_S = 0.5
 
 
