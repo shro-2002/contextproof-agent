@@ -8,6 +8,10 @@
       "repo": {
         "full_name": "someone/sandbox"
       }
+    },
+    "user": {
+      "id": 4001,
+      "login": "contextproof-agent"
     }
   },
   {
@@ -19,6 +23,10 @@
       "repo": {
         "full_name": "octo/sandbox"
       }
+    },
+    "user": {
+      "id": 4001,
+      "login": "contextproof-agent"
     }
   },
   {
@@ -30,6 +38,10 @@
       "repo": {
         "full_name": "octo/sandbox"
       }
+    },
+    "user": {
+      "id": 4001,
+      "login": "contextproof-agent"
     }
   },
   {
@@ -41,6 +53,10 @@
       "repo": {
         "full_name": "octo/sandbox"
       }
+    },
+    "user": {
+      "id": 4001,
+      "login": "contextproof-agent"
     }
   },
   {
@@ -50,6 +66,10 @@
       "ref": "contextproof/repair/pr-7-0000000",
       "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "repo": null
+    },
+    "user": {
+      "id": 4001,
+      "login": "contextproof-agent"
     }
   },
   {
@@ -61,6 +81,10 @@
       "repo": {
         "full_name": "octo/sandbox"
       }
+    },
+    "user": {
+      "id": 4001,
+      "login": "contextproof-agent"
     }
   }
 ]

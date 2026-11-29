@@ -4,6 +4,7 @@ All HTTP goes through the egress client. Every response is validated before use,
 carries a response body, a header or the token, and nothing is retried here.
 """
 
+import asyncio
 import base64
 import logging
 import time
@@ -13,7 +14,7 @@ from itertools import chain
 from typing import Any, Literal, NamedTuple
 from urllib.parse import quote
 
-from pydantic import BaseModel, NonNegativeInt, TypeAdapter, ValidationError
+from pydantic import BaseModel, NonNegativeInt, StrictInt, TypeAdapter, ValidationError
 
 from contextproof_agent.actions.scope import BRANCH_PATTERN
 from contextproof_agent.analysis.instructions import (
@@ -83,6 +84,14 @@ class _Head(BaseModel):
     repo: _Repo | None  # null once a fork is deleted
 
 
+class _User(BaseModel):
+    id: StrictInt
+
+
+class _Authored(BaseModel):
+    user: _User | None  # null for a deleted account
+
+
 class _Link(BaseModel):
     html_url: str
 
@@ -93,6 +102,10 @@ class _Pull(_Link):
 
 class _PullDetail(_Pull):
     changed_files: NonNegativeInt
+
+
+class _ListedPull(_Pull, _Authored):
+    pass
 
 
 class _File(BaseModel):
@@ -140,7 +153,7 @@ class _Id(BaseModel):
     id: int
 
 
-class _Comment(_Id):
+class _Comment(_Id, _Authored):
     body: str | None
 
 
@@ -281,6 +294,10 @@ def _excerpt(
     return build_diff_excerpt(patches, {*base, *head}, tuple(base.values()), max_chars)
 
 
+def _is_authored_by(item: _Authored, user_id: int) -> bool:
+    return item.user is not None and item.user.id == user_id
+
+
 class GitHubForge:
     name: Literal["github"] = "github"
 
@@ -289,6 +306,8 @@ class GitHubForge:
         self._headers = HEADERS | {"Authorization": f"Bearer {token}"}
         self._api_base = api_base.rstrip("/")
         self._trees: dict[tuple[str, str], Tree] = {}
+        self._agent: int | None = None
+        self._agent_lock = asyncio.Lock()
 
     # HTTP
 
@@ -326,6 +345,13 @@ class GitHubForge:
             if len(items) < PAGE_SIZE:
                 return
         logger.warning("GitHub listing cut at the page limit: %s", shape.__name__.strip("_"))
+
+    async def _agent_id(self) -> int:
+        """The token's own user id, read once per process on first use."""
+        async with self._agent_lock:
+            if self._agent is None:
+                self._agent = (await self._call(_User, "GET", "/user")).id
+        return self._agent
 
     # Git objects
 
@@ -467,10 +493,10 @@ class GitHubForge:
 
     async def _open_pulls(
         self, repo: RepoRef, params: Mapping[str, str] | None = None
-    ) -> AsyncIterator[_Pull]:
+    ) -> AsyncIterator[_ListedPull]:
         """Open pull requests whose head branch lives in `repo` itself, never in a fork."""
         query = {"state": "open", **(params or {})}
-        async for pull in self._pages(_Pull, f"{_root(repo)}/pulls", query):
+        async for pull in self._pages(_ListedPull, f"{_root(repo)}/pulls", query):
             source = pull.head.repo
             if source and source.full_name.casefold() == repo.full_name.casefold():
                 yield pull
@@ -484,22 +510,29 @@ class GitHubForge:
         return None
 
     async def find_open_prs_by_head_prefix(self, repo: RepoRef, prefix: str) -> tuple[str, ...]:
+        # Anyone may open a pull request from a repair branch; only the agent's own count.
+        agent = await self._agent_id()
         return tuple(
             [
                 pull.html_url
                 async for pull in self._open_pulls(repo)
-                if pull.head.ref.startswith(prefix) and BRANCH_PATTERN.fullmatch(pull.head.ref)
+                if _is_authored_by(pull, agent)
+                and pull.head.ref.startswith(prefix)
+                and BRANCH_PATTERN.fullmatch(pull.head.ref)
             ]
         )
 
     async def find_comment_by_marker(
         self, repo: RepoRef, pr_number: int, marker: str
     ) -> tuple[str, str] | None:
+        # Anyone can post the marker, so only the agent's own report counts.
+        agent = await self._agent_id()
         path = f"{_root(repo)}/issues/{pr_number}/comments"
-        async for comment in self._pages(_Comment, path):
-            # The report opens with its marker; a reply quoting it is someone else's comment.
-            if comment.body and comment.body.startswith(marker):
-                return str(comment.id), comment.body
+        async for comment in self._pages(_Comment, path):  # oldest first
+            # The report opens with its marker; a body that only quotes it is something else.
+            body = comment.body or ""
+            if _is_authored_by(comment, agent) and body.startswith(marker):
+                return str(comment.id), body
         return None
 
     async def get_status(self, repo: RepoRef, sha: str, context: str) -> tuple[str, str] | None:

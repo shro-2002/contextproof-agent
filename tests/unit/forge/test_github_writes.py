@@ -17,7 +17,9 @@ from contextproof_agent.forge.github import GitHubForge
 from contextproof_agent.security.egress import DEFAULT_ALLOWED_HOSTS, EgressClient
 from tests.helpers.builders import HEAD_SHA
 from tests.unit.forge.test_github_reads import (
+    AGENT,
     MARKER,
+    OTHER,
     REPO,
     SYMLINK,
     TOKEN,
@@ -26,6 +28,7 @@ from tests.unit.forge.test_github_reads import (
     make_forge,
 )
 
+API = "https://api.github.com/repos/octo/sandbox"
 BRANCH = "contextproof/repair/pr-7-bbbbbbb"
 TREE_SHA = "e" * 40
 NEW_TREE = "7" * 40
@@ -153,34 +156,61 @@ async def test_github_open_pull_request():
     assert bodies(hub) == [{"head": BRANCH, "base": "feature", "title": "Title", "body": "Body"}]
 
 
+def sent_writes(hub: Hub) -> list[tuple[str, str]]:
+    return [(r.method, str(r.url)) for r in hub.requests if r.method != "GET"]
+
+
 async def test_upsert_comment_patch_vs_post():
+    """The exact paths of API_CONTRACTS section 7; any other request is unstubbed and fails."""
     body = f"{MARKER}\n### new report"
     hub = Hub()
     hub.route("GET", "/issues/7/comments", fixture("comments.json"))
     hub.route("PATCH", "/issues/comments/13", {"id": 13, "body": body})
     assert await make_forge(hub).upsert_comment(REPO, 7, MARKER, body) == "13"
-    assert hub.paths("PATCH") == ["/issues/comments/13"]
-    assert hub.paths("POST") == []
+    assert sent_writes(hub) == [("PATCH", f"{API}/issues/comments/13")]
     assert bodies(hub, "PATCH") == [{"body": body}]
 
     hub = Hub()
     hub.route("GET", "/issues/7/comments", fixture("comments.json")[:2])
     hub.route("POST", "/issues/7/comments", {"id": 99, "body": body})
     assert await make_forge(hub).upsert_comment(REPO, 7, MARKER, body) == "99"
-    assert hub.paths("POST") == ["/issues/7/comments"]
-    assert hub.paths("PATCH") == []
+    assert sent_writes(hub) == [("POST", f"{API}/issues/7/comments")]
     assert bodies(hub) == [{"body": body}]
 
 
 async def test_github_comment_update_path_is_exact():
-    """GitHub's documented path, which names no issue number. API_CONTRACTS section 7 still
-    writes `/issues/{n}/comments/{id}`; the architect is correcting the contract."""
+    """GitHub's documented path, which names no issue number (API_CONTRACTS section 7)."""
     hub = Hub()
     hub.route("GET", "/issues/7/comments", fixture("comments.json"))
     hub.route("PATCH", "/issues/comments/13", {"id": 13, "body": "b"})
     await make_forge(hub).upsert_comment(REPO, 7, MARKER, f"{MARKER}\n")
-    sent = [(r.method, str(r.url)) for r in hub.requests if r.method != "GET"]
-    assert sent == [("PATCH", "https://api.github.com/repos/octo/sandbox/issues/comments/13")]
+    assert sent_writes(hub) == [("PATCH", f"{API}/issues/comments/13")]
+
+
+@pytest.mark.parametrize("author", [OTHER, None])
+async def test_upsert_never_edits_foreign_marked_comment(author):
+    body = f"{MARKER}\n### report"
+    foreign = {"id": 5, "body": f"{MARKER}\nforged", "user": author}
+    hub = Hub()
+    hub.route("GET", "/issues/7/comments", [foreign])
+    hub.route("POST", "/issues/7/comments", {"id": 99, "body": body})
+    assert await make_forge(hub).upsert_comment(REPO, 7, MARKER, body) == "99"
+    assert sent_writes(hub) == [("POST", f"{API}/issues/7/comments")]
+
+    hub = Hub()
+    own = {"id": 6, "body": f"{MARKER}\nold", "user": AGENT}
+    hub.route("GET", "/issues/7/comments", [foreign, own])
+    hub.route("PATCH", "/issues/comments/6", {"id": 6, "body": body})
+    assert await make_forge(hub).upsert_comment(REPO, 7, MARKER, body) == "6"
+    assert sent_writes(hub) == [("PATCH", f"{API}/issues/comments/6")]
+
+
+async def test_github_upsert_writes_nothing_without_an_identity():
+    hub = Hub()
+    hub.routes[("GET", "/user", None)] = [httpx.Response(401)]
+    with pytest.raises(ForgePermanentError):
+        await make_forge(hub).upsert_comment(REPO, 7, MARKER, f"{MARKER}\n")
+    assert sent_writes(hub) == []
 
 
 async def test_github_upsert_does_not_post_when_the_search_fails():

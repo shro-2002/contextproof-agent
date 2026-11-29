@@ -1,5 +1,6 @@
 """GitHubForge reads (WP-20) against a stubbed transport; no request leaves the process."""
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -36,6 +37,9 @@ PAGE = 100
 MAX_PAGES = 30
 OVERSIZED = 1024 * 1024 + 1
 MARKER = "<!-- contextproof:summary -->"
+AGENT = {"id": 4001, "login": "contextproof-agent"}
+OTHER = {"id": 4002, "login": "someone"}
+REPAIR_PREFIX = "contextproof/repair/pr-7-"
 SYMLINK = "120000"
 SUBMODULE = "160000"
 POLICY = (
@@ -61,7 +65,7 @@ class Hub:
 
     def __init__(self) -> None:
         self.requests: list[httpx.Request] = []
-        self.routes: dict[tuple[str, str, str | None], list] = {}
+        self.routes: dict[tuple[str, str, str | None], list] = {("GET", "/user", None): [AGENT]}
 
     def route(self, method: str, path: str, *replies: object, ref: str | None = None) -> None:
         """Replies are served in order and the last one repeats."""
@@ -122,6 +126,15 @@ class Hub:
 def make_forge(hub: Hub, token: str = TOKEN) -> GitHubForge:
     egress = EgressClient(DEFAULT_ALLOWED_HOSTS, transport=httpx.MockTransport(hub))
     return GitHubForge(egress, token)
+
+
+def comment(number: int, body: str | None, user: dict | None = AGENT) -> dict:
+    return {"id": number, "body": body, "user": user}
+
+
+def listing(hub: Hub) -> httpx.Request:
+    """The first pull request listing sent."""
+    return next(r for r in hub.requests if r.url.path.endswith("/pulls"))
 
 
 def file_entry(number: int, **overrides: object) -> dict:
@@ -529,7 +542,7 @@ async def test_github_repair_pr_lookup_same_repo_regex_only():
     hub.route("GET", "/pulls", others)
     forge = make_forge(hub)
     assert await forge.find_open_prs_by_head_prefix(REPO, "contextproof/repair/pr-7-") == ()
-    assert hub.requests[0].url.params["state"] == "open"
+    assert listing(hub).url.params["state"] == "open"
 
 
 async def test_github_repair_pr_lookup_returns_same_repo_match():
@@ -552,7 +565,7 @@ async def test_github_open_pr_pagination_cap(caplog):
     hub.route("GET", "/pulls", [fixture("pulls_open.json")[0]] * PAGE)
     found = await make_forge(hub).find_open_prs_by_head_prefix(REPO, "contextproof/repair/pr-7-")
     assert found == ()
-    assert len(hub.requests) == MAX_PAGES
+    assert hub.paths().count("/pulls") == MAX_PAGES
     assert "page limit" in caplog.text
 
 
@@ -563,8 +576,8 @@ async def test_github_find_open_pr_by_head_same_repo_exact_branch():
     forge = make_forge(hub)
     url = await forge.find_open_pr_by_head(REPO, "contextproof/repair/pr-7-abcdef0")
     assert url == "https://github.com/octo/sandbox/pull/23"
-    assert hub.requests[0].url.params["head"] == "octo:contextproof/repair/pr-7-abcdef0"
-    assert hub.requests[0].url.params["state"] == "open"
+    assert listing(hub).url.params["head"] == "octo:contextproof/repair/pr-7-abcdef0"
+    assert listing(hub).url.params["state"] == "open"
     for foreign in ("contextproof/repair/pr-7-1234567", "contextproof/repair/pr-7-0000000"):
         assert await forge.find_open_pr_by_head(REPO, foreign) is None
     assert await forge.find_open_pr_by_head(REPO, "contextproof/repair/pr-7-abc") is None
@@ -587,11 +600,11 @@ async def test_github_find_comment_by_marker():
 
 
 async def test_comment_pagination_cap(caplog):
-    page = [{"id": 1, "body": "noise"}, {"id": 2, "body": None}] * (PAGE // 2)
+    page = [comment(1, "noise"), comment(2, None)] * (PAGE // 2)
     hub = Hub()
     hub.route("GET", "/issues/7/comments", page)
     assert await make_forge(hub).find_comment_by_marker(REPO, 7, MARKER) is None
-    assert len(hub.requests) == MAX_PAGES
+    assert hub.paths().count("/issues/7/comments") == MAX_PAGES
     assert "page limit" in caplog.text
 
 
@@ -599,7 +612,7 @@ async def test_github_comment_search_stops_at_first_match():
     hub = Hub()
     hub.route("GET", "/issues/7/comments", fixture("comments.json") * 34)
     await make_forge(hub).find_comment_by_marker(REPO, 7, MARKER)
-    assert len(hub.requests) == 1
+    assert hub.paths().count("/issues/7/comments") == 1
 
 
 async def test_github_get_status_newest_per_context():
@@ -609,6 +622,77 @@ async def test_github_get_status_newest_per_context():
     assert await forge.get_status(REPO, HEAD_SHA, "contextproof/memory") == ("failure", "newest")
     assert await forge.get_status(REPO, HEAD_SHA, "contextproof/policy-guard") == ("success", "")
     assert await forge.get_status(REPO, HEAD_SHA, "contextproof/other") is None
+
+
+# Authorship (AC9): anyone can post the marker or open a PR from a repair branch
+
+
+@pytest.mark.parametrize("author", [OTHER, None])
+async def test_comment_marker_requires_agent_author(author):
+    foreign = comment(1, f"{MARKER}\nforged", author)
+    hub = Hub()
+    hub.route("GET", "/issues/7/comments", [foreign])
+    assert await make_forge(hub).find_comment_by_marker(REPO, 7, MARKER) is None
+
+    oldest, newer = comment(2, f"{MARKER}\nfirst"), comment(3, f"{MARKER}\nsecond")
+    hub.route("GET", "/issues/7/comments", [foreign, oldest, newer])
+    found = await make_forge(hub).find_comment_by_marker(REPO, 7, MARKER)
+    assert found == ("2", f"{MARKER}\nfirst")
+
+
+async def test_comment_marker_author_matched_by_id_not_login():
+    impostor = comment(1, MARKER, {"id": OTHER["id"], "login": AGENT["login"]})
+    hub = Hub()
+    hub.route("GET", "/issues/7/comments", [impostor])
+    assert await make_forge(hub).find_comment_by_marker(REPO, 7, MARKER) is None
+
+
+@pytest.mark.parametrize("author", [OTHER, None])
+async def test_repair_pr_lookup_requires_agent_author(author):
+    match = fixture("pulls_open.json")[2]
+    hub = Hub()
+    hub.route("GET", "/pulls", [match | {"user": author}])
+    assert await make_forge(hub).find_open_prs_by_head_prefix(REPO, REPAIR_PREFIX) == ()
+
+    own = match | {"html_url": "https://github.com/octo/sandbox/pull/30"}
+    hub.route("GET", "/pulls", [match | {"user": author}, own])
+    found = await make_forge(hub).find_open_prs_by_head_prefix(REPO, REPAIR_PREFIX)
+    assert found == (own["html_url"],)
+
+
+async def test_get_user_called_once_per_process():
+    hub = Hub()
+    hub.route("GET", "/issues/7/comments", fixture("comments.json"))
+    hub.route("GET", "/pulls", fixture("pulls_open.json"))
+    forge = make_forge(hub)
+    assert hub.requests == []  # read on first use, not at construction
+    await asyncio.gather(
+        forge.find_comment_by_marker(REPO, 7, MARKER),
+        forge.find_open_prs_by_head_prefix(REPO, REPAIR_PREFIX),
+    )
+    await forge.find_comment_by_marker(REPO, 7, MARKER)
+    identity = [r for r in hub.requests if r.url.path.endswith("/user")]
+    assert [str(r.url) for r in identity] == ["https://api.github.com/user"]
+    assert identity[0].headers["authorization"] == f"Bearer {TOKEN}"
+
+
+async def test_github_failed_identity_read_is_not_cached():
+    hub = Hub()
+    hub.routes[("GET", "/user", None)] = [httpx.Response(502), AGENT]
+    hub.route("GET", "/issues/7/comments", fixture("comments.json"))
+    forge = make_forge(hub)
+    with pytest.raises(ForgeRetryableError):
+        await forge.find_comment_by_marker(REPO, 7, MARKER)
+    assert await forge.find_comment_by_marker(REPO, 7, MARKER) is not None
+
+
+@pytest.mark.parametrize("reply", [{}, {"id": "4001"}, {"id": True}, {"id": None}])
+async def test_github_malformed_identity_is_permanent(reply):
+    hub = Hub()
+    hub.routes[("GET", "/user", None)] = [reply]
+    with pytest.raises(ForgePermanentError):
+        await make_forge(hub).find_open_prs_by_head_prefix(REPO, REPAIR_PREFIX)
+    assert hub.paths().count("/pulls") == 0
 
 
 # Errors

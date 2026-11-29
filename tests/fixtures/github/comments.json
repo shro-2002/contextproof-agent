@@ -1,14 +1,26 @@
 [
   {
     "id": 11,
-    "body": "Looks good to me."
+    "body": "Looks good to me.",
+    "user": {
+      "id": 4002,
+      "login": "someone"
+    }
   },
   {
     "id": 12,
-    "body": "> <!-- contextproof:summary -->\nquoting the bot"
+    "body": "> <!-- contextproof:summary -->\nquoting the bot",
+    "user": {
+      "id": 4001,
+      "login": "contextproof-agent"
+    }
   },
   {
     "id": 13,
-    "body": "<!-- contextproof:summary -->\n### ContextProof: old report"
+    "body": "<!-- contextproof:summary -->\n### ContextProof: old report",
+    "user": {
+      "id": 4001,
+      "login": "contextproof-agent"
+    }
   }
 ]
