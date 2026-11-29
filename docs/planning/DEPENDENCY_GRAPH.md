@@ -99,7 +99,7 @@ Rule: every file has exactly one owner package. Only the owner edits it. WP-01 c
 | `forge/base.py` (ForgePort, frozen after S0), `gitutil.py` | WP-01 | WP-01 |
 | `model/provider.py` (MPI §2 types, frozen after S0) | WP-01 | WP-01 |
 | `runtime/stages.py` (Stage, RunContext; frozen after S0) | WP-01 | WP-01 |
-| `pipeline/snapshot.py` | WP-01 | WP-01 |
+| `pipeline/snapshot.py` | WP-01 | WP-01; exception (ruling 2026-11-29): WP-14 adds the `snapshot.taken` audit emission |
 | `cli/__init__.py` (discovery, `main`, `--version`) | WP-01 | WP-01 |
 | `store/schema.sql`, `store/migrate.py` | WP-02 | WP-02 |
 | `store/db.py`, `store/jobs.py`, `store/actions.py`, `store/control.py` | WP-02 | WP-01 stub |
