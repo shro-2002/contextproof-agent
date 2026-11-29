@@ -5,7 +5,9 @@ Pure functions over untrusted entry text; every scan is linear (T14). P0 kinds: 
 """
 
 import re
+from bisect import bisect_right
 from collections.abc import Collection, Iterator
+from operator import itemgetter
 
 from contextproof_agent.domain.models import ClaimToken, Entry
 
@@ -17,6 +19,7 @@ KNOWN_EXTENSIONS = "md|py|ts|tsx|js|jsx|json|ya?ml|toml|sh|go|rs|java|rb|cfg|ini
 SLASHED_PATH = re.compile(r"(?<![\w/.-])(?:\.{0,2}/)?[\w.-]+(?:/[\w.-]+)+/?")
 # Anchored at the start of a run, so leading dots stay and no position is scanned twice.
 NAMED_FILE = re.compile(rf"(?<![\w.-])[\w.-]+\.(?:{KNOWN_EXTENSIONS})\b")
+KNOWN_FILE_END = re.compile(rf"\.(?:{KNOWN_EXTENSIONS})$")
 TRAILING_PUNCTUATION = ".,;:)"
 WORD_RUN = re.compile(r"\S+")
 BACKTICKS = re.compile(r"`+")
@@ -28,8 +31,22 @@ COMMAND_WORDS = frozenset({
     "npm", "pnpm", "yarn", "npx", "bun", "make", "just", "uv", "pip", "poetry", "python",
     "pytest", "go", "cargo", "docker", "bash", "sh", "mvn", "gradle", "ruff", "tox", "nox",
 })  # fmt: skip
-RUN_REQUIRED = frozenset({"npm", "bun"})  # only `<tool> run X` names a script
-RUN_OPTIONAL = frozenset({"pnpm", "yarn"})  # `<tool> X` too
+RUN_TOOLS = frozenset({"npm", "pnpm", "yarn", "bun"})  # `<tool> run X` names a script
+NPM_SHORTCUTS = frozenset({"test", "start"})  # npm runs these scripts without `run`
+PNPM_SUBCOMMANDS = (
+    "add i install remove rm un uninstall update up upgrade exec dlx create init why list ls "
+    "outdated audit store publish pack link unlink import rebuild prune fetch patch setup env "
+    "config root bin server licenses deploy dedupe approve-builds"
+)
+YARN_SUBCOMMANDS = (
+    "add install remove upgrade up dlx create workspace workspaces why info init global cache "
+    "config set plugin exec node bin version pack publish login logout link unlink npm"
+)
+# `<tool> X` names a script unless X is one of the tool's own subcommands (LLD section 5.1).
+BUILTIN_SUBCOMMANDS = {
+    "pnpm": frozenset(PNPM_SUBCOMMANDS.split()),
+    "yarn": frozenset(YARN_SUBCOMMANDS.split()),
+}
 SCRIPT_NAME = re.compile(r"(?!-)[\w:./@+-]+")
 COMMAND_TERMINATORS = ";&|)"
 
@@ -43,22 +60,49 @@ class ClaimTokenWithSpans(ClaimToken):
     spans: tuple[Span, ...]
 
 
-def _paths(text: str) -> Found:
-    # URLs are blanked in place, so the spans of everything else do not move.
-    clean = WORD_RUN.sub(lambda run: " " * len(run[0]) if "://" in run[0] else run[0], text)
-    slashed = [match.span() for match in SLASHED_PATH.finditer(clean)]
+def _code_ranges(entry: Entry) -> list[Span]:
+    """Where the entry is code: all of a code block, else its inline code spans."""
+    if entry.kind == "code_block":
+        return [(0, len(entry.text))]
+    return list(_code_spans(entry.text))
+
+
+def _is_within(ranges: list[Span], start: int, end: int) -> bool:
+    index = bisect_right(ranges, start, key=itemgetter(0)) - 1
+    return index >= 0 and end <= ranges[index][1]
+
+
+def _is_bare_path(value: str) -> bool:
+    """Outside code, prose such as `and/or` must not read as a path."""
+    return value.endswith("/") or value.startswith(".") or bool(KNOWN_FILE_END.search(value))
+
+
+def _path_candidates(text: str) -> list[Span]:
+    """Slashed paths, and file names that are not part of one, in text order."""
+    slashed = [match.span() for match in SLASHED_PATH.finditer(text)]
     following = 0  # first slashed path that does not end before the current name
     named = []
-    for match in NAMED_FILE.finditer(clean):
+    for match in NAMED_FILE.finditer(text):
         while following < len(slashed) and slashed[following][1] <= match.start():
             following += 1
         # A file name inside a slashed path is part of that path, not a second token.
         if following == len(slashed) or match.start() < slashed[following][0]:
             named.append(match.span())
-    for start, end in sorted(slashed + named):
+    return sorted(slashed + named)
+
+
+def _paths(entry: Entry) -> Found:
+    # URLs are blanked in place, so the spans of everything else do not move.
+    clean = WORD_RUN.sub(lambda run: " " * len(run[0]) if "://" in run[0] else run[0], entry.text)
+    code = _code_ranges(entry)
+    for start, end in _path_candidates(clean):
         value = clean[start:end].rstrip(TRAILING_PUNCTUATION)
-        if value.strip("./"):
-            yield "path", value, (start, start + len(value))
+        # `@types/node` is a package scope, never a path.
+        if not value.strip("./") or clean[start - 1 : start] == "@":
+            continue
+        end = start + len(value)
+        if _is_bare_path(value) or _is_within(code, start, end):
+            yield "path", value, (start, end)
 
 
 def _code_spans(text: str) -> Iterator[Span]:
@@ -112,22 +156,26 @@ def _commands(entry: Entry) -> Iterator[Span]:
             yield start, end
 
 
+def _script_position(tool: str, second: str) -> int | None:
+    """Which word of a command is a package.json script name, if any."""
+    if second == "run":
+        return 2 if tool in RUN_TOOLS else None
+    if tool == "npm":
+        return 1 if second in NPM_SHORTCUTS else None
+    builtins = BUILTIN_SUBCOMMANDS.get(tool)
+    return 1 if builtins is not None and second not in builtins else None
+
+
 def _script(command: str, offset: int) -> Found:
     words = list(WORD_RUN.finditer(command))[:3]
     if len(words) < 2:
         return
-    tool, second = words[0][0], words[1][0]
-    if tool in RUN_REQUIRED | RUN_OPTIONAL and second == "run":
-        words = words[2:]
-    elif tool in RUN_OPTIONAL:
-        words = words[1:]
-    else:
+    position = _script_position(words[0][0], words[1][0].rstrip(COMMAND_TERMINATORS))
+    if position is None or position >= len(words):
         return
-    if not words:
-        return
-    value = words[0][0].rstrip(COMMAND_TERMINATORS)
+    value = words[position][0].rstrip(COMMAND_TERMINATORS)
     if SCRIPT_NAME.fullmatch(value):
-        start = offset + words[0].start()
+        start = offset + words[position].start()
         yield "script", value, (start, start + len(value))
 
 
@@ -158,7 +206,7 @@ def extract_claims(entry: Entry, manifest_names: Collection[str] = ()) -> list[C
     `dependency` tokens need the package.json dependency names of either version.
     """
     found = (
-        *_paths(entry.text),
+        *_paths(entry),
         *_commands_and_scripts(entry),
         *_versions(entry.text),
         *_dependencies(entry, manifest_names),

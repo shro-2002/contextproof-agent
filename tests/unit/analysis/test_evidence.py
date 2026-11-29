@@ -11,6 +11,7 @@ from contextproof_agent.analysis.evidence import (
     deterministic_replacements,
     deterministic_stale_tokens,
     head_fact_failures,
+    replacement_value,
 )
 from contextproof_agent.analysis.instructions import extract_entries
 from contextproof_agent.domain.models import (
@@ -342,7 +343,7 @@ async def test_version_token_not_matching_base_has_no_replacement():
     assert replacements(precise) == {"node=18": "20"}
 
 
-async def test_version_still_true_at_token_precision_is_not_stale():
+async def test_same_major_version_not_stale():
     bundle = await collect("Use Node 18", {".nvmrc": "v18.17.0"}, {".nvmrc": "v18.19.1"})
     (entry,) = entries_of("Use Node 18")
 
@@ -478,6 +479,49 @@ async def test_only_twenty_head_entries_are_checked():
     bundle = await collect_evidence(snapshot, [], forge, max_entries=40, head_entries=head_entries)
 
     assert len({row.entry_id for row in bundle.evidence}) == 20
+
+
+@pytest.mark.parametrize("declared", [">=20", "^20", "20.x", "lts/*"])
+async def test_head_fact_range_and_budget_na_not_failures(declared):
+    text = "Use `jest` via `npm run gone` on Node 18"
+    base = {"package.json": package(devDependencies={"jest": "29"})}
+    head = {"package.json": package(), ".nvmrc": declared}
+    snapshot, forge = world(base, head)
+    (entry,) = entries_of(text)
+    options = {"max_entries": 40, "head_entries": [entry]}
+
+    ranged = await collect_evidence(snapshot, [], forge, **options)
+    starved = await collect_evidence(snapshot, [], forge, max_reads=1, **options)
+
+    def failing(bundle: EvidenceBundle) -> list[str]:
+        ids = head_fact_failures(entry, bundle.evidence)
+        return [row.kind for row in bundle.evidence if row.evidence_id in ids]
+
+    assert failing(ranged) == ["SCRIPT_EXISTS", "DEPENDENCY_DECLARED"]
+    assert [row.head_value for row in starved.evidence] == ["n/a"] * 3
+    assert failing(starved) == []
+
+
+async def test_helpers_ignore_other_entries_rows():
+    token = "run.sh"
+    (moved,) = entries_of("Use `run.sh`")
+    (kept,) = entries_of("Use `run.sh`", "docs/AGENTS.md")
+    snapshot, forge = world(
+        {token: "", "docs/run.sh": ""},
+        {"go.sh": "", "docs/run.sh": ""},
+        (renamed(token, "go.sh"),),
+    )
+    bundle = await collect_evidence(snapshot, [moved, kept], forge, max_entries=40)
+    own = {e: [r for r in bundle.evidence if r.entry_id == e.entry_id] for e in (moved, kept)}
+
+    assert replacement_value(own[moved], token) == "go.sh"
+    assert replacement_value(own[kept], token) is None
+    # Rows of two entries are a caller error and never yield a replacement.
+    assert replacement_value(bundle.evidence, token) is None
+    assert deterministic_stale_tokens(kept, own[moved]) == set()
+    assert deterministic_stale_tokens(kept, bundle.evidence) == set()
+    assert head_fact_failures(kept, own[moved]) == []
+    assert head_fact_failures(kept, bundle.evidence) == []
 
 
 def stage_context(snapshot: Snapshot, forge: FakeForge, base: str, head: str):

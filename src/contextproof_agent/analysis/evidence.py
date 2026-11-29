@@ -483,7 +483,7 @@ def _row_replacement(row: Evidence, evidence: Sequence[Evidence]) -> str | None:
             # A file recreated at the old path is not stale, so it keeps its name.
             vanished = any(
                 other.kind == EvidenceKind.PATH_EXISTS
-                and (other.entry_id, other.subject) == (row.entry_id, row.subject)
+                and other.subject == row.subject
                 and _is_stale(other)
                 for other in evidence
             )
@@ -497,7 +497,12 @@ def _row_replacement(row: Evidence, evidence: Sequence[Evidence]) -> str | None:
 
 
 def replacement_value(evidence: Sequence[Evidence], token: str) -> str | None:
-    """The only text a repair may put in place of `token`, from one entry's rows (LLD 5.4)."""
+    """The only text a repair may put in place of `token`, from one entry's rows (LLD 5.4).
+
+    Rows of several entries give nothing: another entry must never supply a replacement.
+    """
+    if len({row.entry_id for row in evidence}) > 1:
+        return None
     found = {
         _row_replacement(row, evidence) for row in evidence if row.subject == token and row.changed
     }
@@ -524,9 +529,12 @@ def deterministic_stale_tokens(entry: Entry, evidence: Sequence[Evidence]) -> se
 
 
 def _holds_at_head(row: Evidence) -> bool:
+    """False only for a fact head disproves; what cannot be checked is not a failure."""
+    if row.head_value == NOT_READ:
+        return True
     if row.kind == EvidenceKind.VERSION_DECLARED:
-        unknown = row.head_value in (UNDECLARED, NOT_READ)
-        return unknown or _agrees(row.head_value, row.subject)
+        # A range or a missing declaration cannot be compared with the written version.
+        return not _declared_parts(row.head_value) or _agrees(row.head_value, row.subject)
     return row.head_value == HEAD_FACTS.get(row.kind, row.head_value)
 
 
