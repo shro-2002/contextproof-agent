@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ContextProof Agent</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="control" aria-labelledby="title">
+    <div class="brand">
+      <h1 id="title">ContextProof Agent</h1>
+      <p>Live decision record for an unattended agent</p>
+    </div>
+    <div class="switch" role="status">
+      <p id="kill-state" class="chip big" data-tone="idle">Connecting…</p>
+      <p id="control-meta" class="muted"></p>
+    </div>
+    <form id="control-form">
+      <label for="reason">Reason (optional)</label>
+      <input id="reason" maxlength="200" autocomplete="off">
+      <button type="button" id="kill" class="kill">Kill</button>
+      <button type="button" id="resume" disabled>Resume</button>
+    </form>
+    <details id="token-box">
+      <summary>Admin token: <span id="token-state">not set</span></summary>
+      <form id="token-form">
+        <label for="token">Token</label>
+        <input id="token" type="password" autocomplete="off">
+        <button type="submit">Use token</button>
+      </form>
+    </details>
+    <p id="control-message" class="message" aria-live="polite"></p>
+  </header>
+
+  <section class="pending" aria-labelledby="pending-title">
+    <h2 id="pending-title">Pending actions</h2>
+    <ul id="pending" aria-live="polite" aria-relevant="additions"></ul>
+    <p id="pending-empty" class="muted">No write is waiting.</p>
+  </section>
+
+  <main>
+    <nav aria-labelledby="runs-title">
+      <h2 id="runs-title">Runs</h2>
+      <p id="cost-today" class="muted"></p>
+      <ol id="runs"></ol>
+    </nav>
+
+    <div class="run">
+      <section aria-labelledby="run-title">
+        <h2 id="run-title">Selected run</h2>
+        <div id="run-head"><p class="muted">No run yet.</p></div>
+      </section>
+      <section aria-labelledby="stages-title">
+        <h2 id="stages-title">Stage timeline</h2>
+        <ol id="stages" class="timeline"></ol>
+      </section>
+      <section aria-labelledby="decisions-title">
+        <h2 id="decisions-title">Decision record</h2>
+        <div id="decisions"></div>
+      </section>
+      <section aria-labelledby="actions-title">
+        <h2 id="actions-title">Actions and outcomes</h2>
+        <div id="actions" class="scroll"></div>
+      </section>
+      <section aria-labelledby="verdicts-title">
+        <h2 id="verdicts-title">Final verdicts</h2>
+        <div id="verdicts" class="scroll"></div>
+      </section>
+      <section aria-labelledby="log-title">
+        <h2 id="log-title">Live events</h2>
+        <p id="stream-state" class="muted">Connecting…</p>
+        <ol id="log" class="log" tabindex="0" aria-labelledby="log-title"></ol>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
