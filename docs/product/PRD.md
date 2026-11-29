@@ -81,7 +81,7 @@ Revision 2 scope, matching docs/review/REMEDIATION_REGISTER.md. Work packages (W
 - All code written after 2026-11-27 18:00 UTC; nothing copied from the research workspace.
 - One Python process, SQLite, no external infrastructure beyond GitHub and the model API.
 - Judge run cost: zero in replay mode; live mode cost printed per run and capped (default $0.50 per run, $5 per day).
-- Project live-API budget: $15 total, approved by the owner on 2026-11-28 (OWN-3); approval given; spend only within the cap.
+- Project live-API budget: $20 total, approved by the owner on 2026-11-28, raised from $15 to $20 on 2026-11-29 (OWN-3); approval given; spend only within the cap.
 
 ## 8. Acceptance at product level
 

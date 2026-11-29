@@ -72,7 +72,8 @@ CREATE TABLE model_calls (
   cost_usd      REAL NOT NULL DEFAULT 0,
   outcome       TEXT NOT NULL CHECK (outcome IN ('reserved','ok','retryable_error','permanent_error','refusal','truncated','schema_error','replay_miss','budget_exceeded','price_unknown','cancelled')),  -- 'reserved': budget hold written before dispatch, cost_usd = estimate (MPI §3)
   started_at    TEXT NOT NULL,
-  finished_at   TEXT
+  finished_at   TEXT,
+  dispatched    INTEGER                         -- NULL legacy (never rewritten), 0 reserved only, 1 handed to the SDK (MPI §3 ledger states)
 );
 CREATE INDEX idx_model_calls_day ON model_calls(started_at);
 
@@ -210,6 +211,7 @@ Rules built on it:
 | `model.request` | model | `role`, `provider`, `model`, `request_hash`, `entry_refs`, `prompt_chars`, `payload` (redacted request payload) |
 | `model.response` | model | `role`, `request_hash`, `outcome`, `usage` (answering model included), `fallback_used`, `output` (full parsed output, includes rationale) |
 | `model.price_unknown` | model | `model` |
+| `model.settle_over_reservation` | model | `role`, `request_hash`, `reserved_usd`, `settled_usd` |
 | `model.usage_invalid` | model | `role`, `request_hash`, `field` (`input_tokens`, `output_tokens` or `cost_usd`), `raw` (string form of the rejected value), `replacement_cost_usd` (the estimate used); MPI §3 |
 | `verdict.final` | policy | `entry_id`, `label`, `source`, `reason_code`, `cited_evidence`, `needs_human_review` |
 | `repair.validated` | policy | `entry_id`, `ok`, `failed_rules`, `substitutions` |

@@ -45,13 +45,13 @@ Never cut: live GitHub run (WP-22), video (WP-25), judge replay path (WP-21), wr
 
 - Lanes merge to `main` on green gates without waiting for the owner (DEPENDENCY_GRAPH §4). The owner reviews gate summaries.
 - Freeze before recording (REG MOD-06): prompt versions and evidence format are frozen before the first OWN-3 recording; two recording cycles are budgeted. A later change to extraction, evidence or prompts needs the owner's go-ahead and a re-recording slot.
-- Live model use (WP-17 probe, WP-24 bake-off, OWN-3 recording, WP-23, WP-22, WP-25) is announced to the owner first with cumulative spend from `contextproof spend`, and stops at the approved cap ($15 total, approved by the owner on 2026-11-28, commit `becaa82`).
+- Live model use (WP-17 probe, WP-24 bake-off, OWN-3 recording, WP-23, WP-22, WP-25) is announced to the owner first with cumulative spend from `contextproof spend`, and stops at the approved cap ($20 total, approved by the owner on 2026-11-28, raised from $15 to $20 on 2026-11-29, commit `becaa82`).
 
 ## 5. Owner checkpoints
 
 | When (UTC) | Owner action |
 |---|---|
-| Nov 28 13:00-17:00 | OWN-2 sandbox repository, token, rulesets, `gh webhook forward` tried once; OWN-3 decision on the $15 cap and key in own shell (needed for the WP-17 probe) |
+| Nov 28 13:00-17:00 | OWN-2 sandbox repository, token, rulesets, `gh webhook forward` tried once; OWN-3 decision on the $20 cap and key in own shell (needed for the WP-17 probe) | (cap raised from $15 to $20 by the owner on 2026-11-29)
 | Nov 28 ~17:00 | S0 calibration note; confirm or apply cuts |
 | Nov 29 ~03:30 (09:00 IST) | Read overnight lane summaries; V1 status |
 | Nov 29 ~11:00-12:30 | Approve the WP-24 bake-off; confirm the pair; run or approve the OWN-3 recording session |

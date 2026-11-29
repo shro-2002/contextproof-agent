@@ -7,7 +7,7 @@ Deadline: **2026-11-30 18:00 UTC (23:30 IST)**. Target submit time: **16:00 UTC*
 - [ ] Every team member registered individually (https://tally.so/r/zEjvlg).
 - [x] Eligibility of the related project: organisers confirmed 2026-11-28 (built in the 72-hour window is fine).
 - [ ] OWN-1: archive the organiser's message as `docs/competition/eligibility-answer.*` (screenshot or link).
-- [ ] OWN-3: owner approves the live spend cap ($15 total proposed); approval given; spend only within the cap.
+- [ ] OWN-3: owner approves the live spend cap ($20 total proposed); approval given; spend only within the cap. (cap raised from $15 to $20 by the owner on 2026-11-29)
 - [ ] Optional: ask the remaining JUDGING_CRITERIA.md §8 question (Adaption partner challenge) and record the answer in PROJECT_RELATIONSHIP.md. The replay question is closed by the brief's FAQ.
 - [ ] Partner challenges: none (do not opt in to Adaption; see PROJECT_RELATIONSHIP.md).
 

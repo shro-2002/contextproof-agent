@@ -255,9 +255,12 @@ class ForgePort(Protocol):
         # (changed files without rename detection, truncated); GitHub: GET compare/{base}...{head} `files` (truncated when
         # more than 300 files); local: `git diff --name-status -z --no-renames base head`. Used by branch reconciliation (ASM §6)
     async def find_open_pr_by_head(self, repo: RepoRef, head_branch: str) -> str | None: ...  # PR URL
-    async def find_open_prs_by_head_prefix(self, repo: RepoRef, prefix: str) -> tuple[str, ...]: ...  # PR URLs; only PRs whose head repo
+    async def find_open_prs_by_head_prefix(self, repo: RepoRef, prefix: str) -> tuple[str, ...]: ...  # PR URLs; GitHub also requires PR `user.id` == the agent's id; only PRs whose head repo
         # equals `repo` AND whose head ref fully matches ^contextproof/repair/pr-[0-9]{1,8}-[0-9a-f]{7}$ (forks and look-alike refs excluded, ruling 2026-11-29)
     async def find_comment_by_marker(self, repo: RepoRef, pr_number: int, marker: str) -> tuple[str, str] | None: ...  # (comment id, body)
+        # only comments authored by the agent's own identity (GitHub: comment `user.id` == `GET /user` id; LocalForge: every
+        # local comment is the agent's; FakeForge models an author per comment) whose body starts with the marker; the oldest
+        # such comment wins; a foreign comment carrying the marker is never returned, edited or treated as ours (ruling 2026-11-29)
     async def get_status(self, repo: RepoRef, sha: str, context: str) -> tuple[str, str] | None: ...  # (state, description)
 
     # write: ONLY called by ActionGateway
@@ -316,7 +319,7 @@ There is no code path for merge, delete, force-push, close, approve, label, or w
 
 ## 4. HTTP API (FastAPI app, `src/contextproof_agent/server/app.py`)
 
-Bind address defaults to `127.0.0.1:8787`. The webhook path may be exposed through `gh webhook forward` or smee (smee channels are public relays of payloads and signatures); the dashboard and control endpoints must not be exposed publicly. On the dashboard and control routes (`GET /`, `/app.js`, `/app.css` and every `/api/*` route) the `Host` header must be `127.0.0.1:<port>` or `localhost:<port>`, else `403 HOST_NOT_ALLOWED` (DNS-rebinding defence; WP-12). `POST /webhooks/github` and `GET /healthz` are not Host-checked: the webhook is authenticated by HMAC and may arrive through a tunnel or relay.
+Bind address defaults to `127.0.0.1:8787`. The webhook path may be exposed through `gh webhook forward` or smee (smee channels are public relays of payloads and signatures); the dashboard and control endpoints must not be exposed publicly. On the dashboard and control routes (`GET /`, `/app.js`, `/app.css` and every `/api/*` route) the `Host` header must be `127.0.0.1:<port>` or `localhost:<port>`, else `403 HOST_NOT_ALLOWED` (DNS-rebinding defence; WP-12). The same routes also require the TCP peer address to be loopback (`127.0.0.0/8` or `::1`), else `403 HOST_NOT_ALLOWED` (ruling 2026-11-29, WP-12), so a spoofed `Host` header from a remote peer is refused when `CPA_BIND_HOST` is not loopback; `contextproof serve` and `demo run` start uvicorn with `proxy_headers=False` and no `forwarded_allow_ips`, so `X-Forwarded-For` can never stand in for the peer. `POST /webhooks/github` and `GET /healthz` are not Host-checked: the webhook is authenticated by HMAC and may arrive through a tunnel or relay.
 
 | Method and path | Auth | Request | Response |
 |---|---|---|---|
@@ -407,6 +410,6 @@ Policy is always loaded from `Snapshot.default_branch_sha`, whatever the PR's ba
 
 ## 7. GitHub REST calls used (GitHubForge)
 
-Read: `GET /repos/{o}/{r}/pulls/{n}` (head re-read), `GET /repos/{o}/{r}/pulls/{n}/files` (paginated, 100/page, max 30 pages), `GET /repos/{o}/{r}/compare/{base}...{head}` (`merge_base_commit.sha`), `GET /repos/{o}/{r}/git/ref/heads/{branch}` (default branch tip, repair branch check), `GET /repos/{o}/{r}/git/commits/{sha}`, `GET /repos/{o}/{r}/git/trees/{sha}?recursive=1` (entries with `mode`), `GET /repos/{o}/{r}/contents/{path}?ref=`, `GET /repos/{o}/{r}/pulls?state=open` (head filter and prefix scan), `GET /repos/{o}/{r}/issues/{n}/comments` (paginated), `GET /repos/{o}/{r}/commits/{sha}/statuses`.
-Write: `POST /repos/{o}/{r}/git/blobs`, `POST /repos/{o}/{r}/git/trees`, `POST /repos/{o}/{r}/git/commits`, `POST /repos/{o}/{r}/git/refs`, `POST /repos/{o}/{r}/pulls`, `POST|PATCH /repos/{o}/{r}/issues/{n}/comments[/{id}]`, `POST /repos/{o}/{r}/statuses/{sha}`.
+Read: `GET /user` (the token's own identity: numeric `id` and `login`, read once per process on first use and cached; ruling 2026-11-29), `GET /repos/{o}/{r}/pulls/{n}` (head re-read), `GET /repos/{o}/{r}/pulls/{n}/files` (paginated, 100/page, max 30 pages), `GET /repos/{o}/{r}/compare/{base}...{head}` (`merge_base_commit.sha`), `GET /repos/{o}/{r}/git/ref/heads/{branch}` (default branch tip, repair branch check), `GET /repos/{o}/{r}/git/commits/{sha}`, `GET /repos/{o}/{r}/git/trees/{sha}?recursive=1` (entries with `mode`), `GET /repos/{o}/{r}/contents/{path}?ref=`, `GET /repos/{o}/{r}/pulls?state=open` (head filter and prefix scan), `GET /repos/{o}/{r}/issues/{n}/comments` (paginated), `GET /repos/{o}/{r}/commits/{sha}/statuses`.
+Write: `POST /repos/{o}/{r}/git/blobs`, `POST /repos/{o}/{r}/git/trees`, `POST /repos/{o}/{r}/git/commits`, `POST /repos/{o}/{r}/git/refs`, `POST /repos/{o}/{r}/pulls`, `POST /repos/{o}/{r}/issues/{n}/comments` (create), `PATCH /repos/{o}/{r}/issues/comments/{comment_id}` (update; GitHub's documented path has no issue number, corrected 2026-11-29), `POST /repos/{o}/{r}/statuses/{sha}`.
 Headers: `Accept: application/vnd.github+json`, `X-GitHub-Api-Version: 2022-11-28`, `User-Agent: contextproof-agent`.

@@ -53,3 +53,5 @@ Verification task (WP-22): confirm with a live call that the summary comment end
 - [ ] Rulesets on default branch and `contextproof/**` active.
 - [ ] `CPA_REPO_ALLOWLIST` has exactly the sandbox repo.
 - [ ] Dashboard bound to 127.0.0.1.
+
+Author check (ruling 2026-11-29): the GitHub adapter calls `GET /user` once per process to learn the token's own user id and only adopts summary comments and repair PRs authored by that id. `GET /user` needs no repository permission for a fine-grained PAT; reading comments uses the Issues and Pull requests read access already granted. No permission is added.

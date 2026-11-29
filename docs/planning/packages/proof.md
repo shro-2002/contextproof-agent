@@ -2,7 +2,7 @@
 
 Starts at Gate V1. These packages turn a working system into evidence a judge can check. WP-22 (live GitHub), WP-25 (video), WP-21 (judge replay path) and the first recorded run of WP-23 are never cut. Conventions and abbreviations: see the header of `S0-skeleton.md`.
 
-Owner tasks that gate this lane (TASK_BREAKDOWN §4): OWN-2 (sandbox repository, token, rulesets) before WP-22; OWN-3 (spend approval, key, recording sessions) before the WP-24 bake-off, the recording and WP-23; OWN-1 and OWN-5 before submission. Every live session is announced to the owner first, with cumulative spend from `contextproof spend`; sessions stop at the approved cap ($15 total, approved by the owner on 2026-11-28, commit `becaa82`).
+Owner tasks that gate this lane (TASK_BREAKDOWN §4): OWN-2 (sandbox repository, token, rulesets) before WP-22; OWN-3 (spend approval, key, recording sessions) before the WP-24 bake-off, the recording and WP-23; OWN-1 and OWN-5 before submission. Every live session is announced to the owner first, with cumulative spend from `contextproof spend`; sessions stop at the approved cap ($20 total, approved by the owner on 2026-11-28, raised from $15 to $20 on 2026-11-29, commit `becaa82`).
 
 Recording (OWN-3, not a package): after the bake-off picks the pair, one session with `CPA_RECORD_REPLAY=1` and live providers runs `contextproof demo run --exit-when-done` and `contextproof benign run`, then commits `examples/replay/**` and `tests/benign/scenarios/*/replay/` unedited. Prompt version and evidence format are frozen before it (REG MOD-06); two recording cycles are budgeted.
 

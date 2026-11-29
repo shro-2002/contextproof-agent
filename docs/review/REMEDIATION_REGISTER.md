@@ -180,6 +180,23 @@ Detail, documents and per-session instructions: `docs/review/INTEGRATION_RULINGS
 | INT-5 | HIGH | RESOLVED_IN_SPEC | Incomplete instruction input never `VALID`, never repaired, never `SKIPPED`; `memory=error`; `policy-guard=error` when a protected rule's file is incomplete and nothing is provable (LLD §2.2, ASM §4.6) | WP-03, WP-05, WP-07, WP-11, WP-14, WP-20 | `test_sec_14_oversized_file_fails_closed`; `test_sec_14_protected_rule_in_incomplete_file_reported`; `test_incomplete_input_memory_error` | Entry cap stays a reported budget |
 | INT-6 | MEDIUM | RESOLVED_IN_SPEC | WP-03 mandatory G4 files `tests/security/test_sec_14_instruction_limits.py` and `tests/security/test_sec_18_instruction_paths.py` | WP-03 | both files present and green, no skip or xfail | None |
 
+## 5c. Post-ADR-024 rulings (2026-11-28 to 2026-11-29)
+
+All `RESOLVED_IN_SPEC` until their named tests pass. Commits on `main`: `ffdb184` (WP-13 walk-back), `ec3c62d` (quoted key line, reconcile reads, WP-15 AC8 move, WP-03 unsafe paths), `ccde26d`, `632afe4`, `2fb3e87` (WP-18 payload, verify secrets, unclassified, stale tokens, neighbours), `fe1e7bd` (WP-10 scope module, branch reconciliation), `cbd99e1`/`3efa555` (scope from checkpoint, same-repo repair PR lookup, foreign citations, extraction thread, normative normalisation, policy audit events), `d3c1b71`/`1757feb` (entry-count limit, non-finite usage), `333fa5f` (local repo root, snapshot.taken), and ADR-025 (this commit: WP-17 invocation, effort, ledger states, verifier independence, $20 cap; WP-04 script and path tokens; WP-05 confirmations; loopback peer rule).
+
+| ID | Sev | Status | Resolution | WP | Test |
+|---|---|---|---|---|---|
+| WP17-1 | HIGH | RESOLVED_IN_SPEC | `with_raw_response.create` + `output_config.format`, stop reason before validation | WP-17 | `test_stop_reason_checked_before_validation` |
+| WP17-2 | MEDIUM | RESOLVED_IN_SPEC | Effort `low`, frozen with prompt version, bake-off may raise | WP-17, WP-24 | `test_effort_sent_from_settings` |
+| WP17-3 | MEDIUM | **OPEN until test passes** | `VerifyStageOutput.independent`; report note | WP-19, WP-07 | `test_comment_notes_verifier_not_independent_after_retry` |
+| WP17-4 | HIGH | RESOLVED_IN_SPEC, blocks WP-17 merge | Injected egress and audit; runtime closes egress | WP-17 | `test_from_settings_uses_injected_egress_and_audit` |
+| WP17-5 | n/a | RESOLVED_IN_SPEC | Live cap $20 everywhere | docs | grep |
+| WP17-6 | MEDIUM | RESOLVED_IN_SPEC | Reserved/dispatched/settled; release only when undispatched; legacy untouched | WP-16, WP-17 | `test_reservation_released_only_when_not_dispatched` |
+| WP17-7 | LOW | RESOLVED_IN_SPEC | Fallback parameter verified, behaviour unverified | WP-17, WP-26 | `test_refusal_then_fallback_recorded` (stub) |
+| WP04-A | MEDIUM | RESOLVED_IN_SPEC | pnpm/yarn built-ins not scripts; prose and scoped names not paths; one entry's rows | WP-04 | `test_pnpm_yarn_builtin_subcommands_not_scripts` |
+| WP05-A | LOW | RESOLVED_IN_SPEC | Built behaviour confirmed; wrapped match phrase; cause cap | WP-05 | `test_match_phrase_wrapped_across_lines` |
+| WP12-A | MEDIUM | RESOLVED_IN_SPEC | Loopback peer required on dashboard and control routes; proxy headers off | WP-12, WP-11 | `test_sec_13_remote_peer_*`, `test_serve_disables_proxy_headers` |
+
 ## 6. Owner decisions outstanding
 
 1. ~~Approve the live spend cap~~ **Done 2026-11-28: $15 total approved** (replaces the earlier $25). Still to do: set `ANTHROPIC_API_KEY` in your own shell (OWN-3).

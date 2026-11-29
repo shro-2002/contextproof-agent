@@ -212,7 +212,7 @@ class RetryPolicy:
 **Tests:**
 - Positive: `test_restart_resumes_from_checkpoint` (AC1, REG ARCH-14); `test_rerun_halted_reaches_done` (AC7); `test_no_model_path_t6`; `test_rerun_after_failed_overwrites_error_statuses` (AC9, C1, mandatory); `test_rerun_restores_success_after_intervening_error` (AC10, C1).
 - Negative: `test_fault_injection_every_stage` (AC2, REG ARCH-10); `test_failed_run_sets_error_statuses` (AC2, REG ARCH-07); `test_halted_sets_no_status` (AC6); `test_run_timeout_frozen_clock` (AC8).
-- Edge: `test_late_event_for_old_head_superseded` (AC3, REG ARCH-13); `test_no_second_repair_pr` (AC4, REG ARCH-13); `test_restart_reconciles_attempted_branch` (AC5); `test_retry_after_honoured_and_long_retry_after_fails`; `test_superseded_never_after_acting`; `test_queued_time_not_counted_in_run_timeout` (AC8, R2-08); `test_graceful_shutdown_leaves_job_in_stage` (AC11, R2-08).
+- Edge: `test_late_event_for_old_head_superseded` (AC3, REG ARCH-13); `test_no_second_repair_pr` (AC4, REG ARCH-13); `test_restart_reconciles_attempted_branch` (AC5); `test_retry_after_honoured_and_long_retry_after_fails`; `test_superseded_never_after_acting`; `test_queued_time_not_counted_in_run_timeout` (AC8, R2-08); `test_graceful_shutdown_leaves_job_in_stage` (AC11, R2-08); `test_serve_disables_proxy_headers` (ruling 2026-11-29, owner WP-11 `cli/serve.py`, WP-21 for `demo run`: uvicorn started with `proxy_headers=False`, no `forwarded_allow_ips`).
 
 **Required completion evidence:** pytest summary for runtime unit and integration tests; one recovery trace excerpt in the commit body.
 **Definition of done:** Global DoD; every ASM §1.2 row reachable in a test; no `time.sleep` in the worker; stubs replaced; skeleton test green.

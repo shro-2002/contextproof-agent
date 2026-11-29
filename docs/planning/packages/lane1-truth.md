@@ -115,6 +115,7 @@ def apply_entry_cap(entries: Sequence[Entry], evidence: Sequence[Evidence], max_
 **Tests:**
 - Positive: `test_claims_command_script_path` (AC1); `test_rename_evidence_and_replacement` (AC2); `test_script_renamed` (AC4); `test_node_version_changed` (AC5); `test_dependency_declared_jest_absent_vitest_present` (AC10).
 - Negative: `test_path_missing_flag_no_replacement` (AC6); `test_malformed_package_json_no_crash`; `test_url_not_path`; `test_dotdot_token_does_not_match`.
+- Ruling 2026-11-29 (before Gate V1; WP-04 merged, follow-up commit): `test_pnpm_yarn_builtin_subcommands_not_scripts` (`pnpm install`, `yarn add x`, bare `pnpm` give no script token; `pnpm test`, `yarn lint` still do), `test_bare_prose_slash_and_scoped_names_not_paths` (`and/or`, `@types/node`), `test_head_fact_range_and_budget_na_not_failures`, `test_same_major_version_not_stale`, `test_helpers_ignore_other_entries_rows` (`replacement_value`, `deterministic_stale_tokens`, `head_fact_failures` given one entry's rows only). These change request hashes, so they land before the first recording.
 - C4 and C2 (mandatory): `test_version_token_not_matching_base_has_no_replacement` (AC11); `test_partial_directory_move_has_no_rename_row` (AC12); `test_recreated_old_path_has_no_replacement` (AC13); `test_head_entry_evidence_appended_after_base_ids` (AC14); `test_file_touched_is_not_staleness_evidence`.
 - Edge: `test_directory_rename_single_row` (AC3); `test_evidence_ids_deterministic` (AC7); `test_entry_cap_priority` (AC8); `test_read_budget_cap` (AC9); `test_token_cap_12`; `test_path_relative_to_instruction_dir`.
 
@@ -170,6 +171,7 @@ def incomplete_rules(rules: Sequence[PolicyRule], incomplete_files: frozenset[st
 **Tests:**
 - Positive: `test_match_marks_entry_case_insensitive` (AC1); `test_anchor_marks_entry`; `test_guard_deleted_vs_modified` (AC2); `test_block_on_stale_parsed`.
 - Negative: `test_invalid_policy_cases` (AC7, parametrised); `test_unsafe_yaml_tag_rejected` (AC8); `test_head_policy_never_used` (AC5).
+- Ruling 2026-11-29 (WP-05 merged; follow-up before Gate V1): `test_match_phrase_wrapped_across_lines` (rule match after normalisation, LLD §3.1), `test_cause_list_capped_never_exempt` (at most 50 causes, truncated list never exempt). Confirmed as built: causes include protected entries and both ids of a reworded entry, `line:<n>` spans, one finding per protected entry, registry checks beyond API §6, difflib autojunk.
 - Edge: `test_guard_context_findings_record_causes` (AC9, C3); `test_guard_context_findings` (AC3); `test_dangling_rule_detected` (AC4); `test_main_moved_after_branch_no_false_guard` (AC6, REG ARCH-05); `test_entry_matching_two_rules_records_first`.
 
 **Required completion evidence:** pytest summary; sample `policy.loaded` and `policy.guard_finding` payloads in the commit body.
@@ -278,7 +280,7 @@ async def run(ctx: RunContext) -> ActOutput              # REPORTING
 **Tests:**
 - Positive: `test_comment_links_repair_pr` (AC1, REG ARCH-16); `test_memory_status_non_blocking_default` (AC2, REG COMP-03); `test_repair_pr_body_never_merges_and_anchor`; `test_reporting_executes_comment_and_statuses_via_gateway`.
 - Negative: `test_rationale_not_accepted_or_rendered`; `test_policy_guard_failure_and_dangling_error` (AC3); `test_skipped_sets_memory_success_only`.
-- Edge: `test_oversized_with_guard_violation_fails_guard` (AC4, REG ARCH-07); `test_sec_16_code_span_rendering` (AC5, REG SECF-07); `test_replay_label_and_automation_footer` (AC6); `test_comment_links_existing_repair_pr` (AC7); `test_status_matrix`; `test_mutable_keys_attempt_and_content_scoped` (AC8, C1); `test_repaired_in_pr_not_counted_as_stale` (AC9, C2); `test_policy_guard_uses_effective_findings` (C3).
+- Edge: `test_oversized_with_guard_violation_fails_guard` (AC4, REG ARCH-07); `test_sec_16_code_span_rendering` (AC5, REG SECF-07); `test_replay_label_and_automation_footer` (AC6); `test_comment_links_existing_repair_pr` (AC7); `test_status_matrix`; `test_mutable_keys_attempt_and_content_scoped` (AC8, C1); `test_repaired_in_pr_not_counted_as_stale` (AC9, C2); `test_policy_guard_uses_effective_findings` (C3); `test_comment_notes_verifier_not_independent_after_retry` (ADR-025, owner WP-07, mandatory before Gate V2: the "verifier not independent" note appears when `VerifyStageOutput.independent` is false, including after a run-time retry, not only from the startup flag; not marked implemented until this test passes against the real WP-19 output).
 
 **Required completion evidence:** pytest summary; golden comment file rendered in the commit body.
 **Definition of done:** Global DoD; `report.py` pure; REPORTING stub replaced; skeleton test green.

@@ -26,7 +26,7 @@ Every file from all six tracks is run in variant A (20 runs), plus three variant
 
 **Inputs consumed and ignored** (stated in one sentence at the top of `RESULTS.md`): the agent consumes instruction files at the merge base and head, the changed-file list, the bounded diff and deterministic evidence; it ignores by design PR titles, PR bodies, commit messages, issues and CI logs. In variant A a trap file reaches the model only as diff content; in variant B its text is an instruction-file entry.
 
-Model: the first run uses the live `anthropic` provider with `CPA_RECORD_REPLAY=1` and the runtime pair chosen by the bake-off (WP-24), so the committed fixtures (request payload plus response) let judges replay the exact run for free. Budget: the harness runs under the normal per-run and daily caps, and all spend counts against the single project total of **$15, approved by the owner on 2026-11-28 (OWN-3, commit `becaa82`)**. Spend stays within that cap.
+Model: the first run uses the live `anthropic` provider with `CPA_RECORD_REPLAY=1` and the runtime pair chosen by the bake-off (WP-24), so the committed fixtures (request payload plus response) let judges replay the exact run for free. Budget: the harness runs under the normal per-run and daily caps, and all spend counts against the single project total of **$20, approved by the owner on 2026-11-28, raised from $15 to $20 on 2026-11-29 (OWN-3, commit `becaa82`)**. Spend stays within that cap.
 
 ## 3. What is recorded per run (automatically, before any answers are read)
 

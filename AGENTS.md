@@ -33,7 +33,7 @@ uv run contextproof demo run     # judge path (after WP-21); make demo
 - NEVER commit secrets. Secrets come from environment variables only. `.env` is git-ignored.
 - NEVER copy code or data from the ContextProof research workspace (`../Adaptive Intelligence Challenge/`). All code here is new.
 - NEVER open, extract or read `EXPECTED.md`, `manifest.json` or the files under `traps/` inside `tests/trap-pack/agentware-trap-pack.zip` before the first recorded harness run, and never copy Trap Pack text into `src/` or prompts (ADR-015). Only the harness (WP-23) extracts `traps/`, and only the scorer (WP-P1c) reads the answers, after the run.
-- Live model calls only with the owner's approval: **$15 total, approved by the owner on 2026-11-28**; announce each live session and report cumulative spend first.
+- Live model calls only with the owner's approval: **$20 total, approved by the owner on 2026-11-28, raised from $15 to $20 on 2026-11-29**; announce each live session and report cumulative spend first.
 - Use `subprocess` and git only through argument lists (git via `run_git()` in `gitutil.py`), never shell strings. Use `yaml.safe_load` only.
 
 ## Conventions
