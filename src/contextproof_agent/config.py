@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 from contextproof_agent.domain.errors import ConfigError
 
 ProviderName = Literal["replay", "anthropic"]
+Effort = Literal["low", "medium", "high"]
 
 ENV_PREFIXED = (
     "mode",
@@ -39,6 +40,8 @@ ENV_PREFIXED = (
     "max_attempts_per_job_key",
     "extra_model_prices",
     "local_repo_root",
+    "classifier_effort",
+    "verifier_effort",
 )
 ENV_VARS = {name: f"CPA_{name.upper()}" for name in ENV_PREFIXED} | {
     "anthropic_api_key": "ANTHROPIC_API_KEY",
@@ -70,6 +73,9 @@ class Settings(BaseModel):
     classifier_model: str = "claude-sonnet-5-5"
     verifier_provider: ProviderName = "replay"
     verifier_model: str = "claude-haiku-5-5"
+    # Not part of the request hash: frozen with PROMPT_VERSION (MPI section 5.1).
+    classifier_effort: Effort = "low"
+    verifier_effort: Effort = "low"
     anthropic_api_key: SecretStr | None = None
     anthropic_base_url: str | None = None
     github_token: SecretStr | None = None
