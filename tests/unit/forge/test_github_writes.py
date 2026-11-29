@@ -172,6 +172,17 @@ async def test_upsert_comment_patch_vs_post():
     assert bodies(hub) == [{"body": body}]
 
 
+async def test_github_comment_update_path_is_exact():
+    """GitHub's documented path, which names no issue number. API_CONTRACTS section 7 still
+    writes `/issues/{n}/comments/{id}`; the architect is correcting the contract."""
+    hub = Hub()
+    hub.route("GET", "/issues/7/comments", fixture("comments.json"))
+    hub.route("PATCH", "/issues/comments/13", {"id": 13, "body": "b"})
+    await make_forge(hub).upsert_comment(REPO, 7, MARKER, f"{MARKER}\n")
+    sent = [(r.method, str(r.url)) for r in hub.requests if r.method != "GET"]
+    assert sent == [("PATCH", "https://api.github.com/repos/octo/sandbox/issues/comments/13")]
+
+
 async def test_github_upsert_does_not_post_when_the_search_fails():
     hub = Hub()
     hub.route("GET", "/issues/7/comments", httpx.Response(500))
