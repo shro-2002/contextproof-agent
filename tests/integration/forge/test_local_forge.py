@@ -378,3 +378,13 @@ def test_cli_refuses_a_directory_outside_the_layout(tmp_path, monkeypatch, capsy
 
     assert local_cli.run_open_pr(args) == local_cli.EXIT_REFUSED
     assert "var/local-repos/elsewhere" in capsys.readouterr().err
+
+
+def test_local_repo_root_setting(tmp_path):
+    default = load_settings({"GITHUB_WEBHOOK_SECRET": SECRET})
+    configured = load_settings(
+        {"GITHUB_WEBHOOK_SECRET": SECRET, "CPA_LOCAL_REPO_ROOT": str(tmp_path)}
+    )
+
+    assert default.local_repo_root == Path("var/local-repos")
+    assert configured.local_repo_root == tmp_path

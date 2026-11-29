@@ -38,6 +38,7 @@ ENV_PREFIXED = (
     "record_replay",
     "max_attempts_per_job_key",
     "extra_model_prices",
+    "local_repo_root",
 )
 ENV_VARS = {name: f"CPA_{name.upper()}" for name in ENV_PREFIXED} | {
     "anthropic_api_key": "ANTHROPIC_API_KEY",
@@ -78,6 +79,7 @@ class Settings(BaseModel):
     bind_host: str = "127.0.0.1"
     port: int = Field(8787, ge=1, le=65535)
     db_path: Path = Path("./var/contextproof.db")
+    local_repo_root: Path = Path("var/local-repos")
     trace_dir: Path = Path("./traces")
     replay_dir: Path = Path("./examples/replay")
     max_run_cost_usd: float = Field(0.50, gt=0)
