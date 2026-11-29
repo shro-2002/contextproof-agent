@@ -7,6 +7,7 @@ MPI section 6 items 1-8 for the `anthropic` provider live here, because
 import contextlib
 import json
 import traceback
+from types import SimpleNamespace
 
 import anthropic
 import httpx
@@ -33,8 +34,10 @@ from contextproof_agent.model.registry import (
     get_provider,
 )
 from contextproof_agent.model.replay_provider import ReplayProvider, request_hash
+from contextproof_agent.runtime.wiring import build_runtime
 from contextproof_agent.security.egress import DEFAULT_ALLOWED_HOSTS, EgressClient
-from tests.helpers.builders import SECRET
+from tests.helpers.builders import SECRET, make_snapshot
+from tests.helpers.fake_forge import FakeForge
 from tests.unit.model.support import (
     HAIKU,
     SONNET,
@@ -114,9 +117,23 @@ def settings(make_settings):
     return build
 
 
-def provider_for(settings, stub, hosts=DEFAULT_ALLOWED_HOSTS) -> AnthropicProvider:
-    egress = EgressClient(hosts, transport=httpx.MockTransport(stub))
-    return AnthropicProvider(settings, egress)
+class Events:
+    """An audit log stand-in that keeps what was appended."""
+
+    def __init__(self):
+        self.rows: list[tuple] = []
+
+    async def append(self, actor, kind, payload, run_id=None):
+        self.rows.append((actor, kind, payload, run_id))
+
+
+def egress_for(stub, hosts=DEFAULT_ALLOWED_HOSTS, audit=None) -> EgressClient:
+    return EgressClient(hosts, transport=httpx.MockTransport(stub), audit=audit)
+
+
+def provider_for(settings, stub, hosts=DEFAULT_ALLOWED_HOSTS, audit=None) -> AnthropicProvider:
+    audit = audit or Events()
+    return AnthropicProvider.from_settings(settings, egress=egress_for(stub, hosts), audit=audit)
 
 
 async def call(provider, role="classify", model=SONNET, req=None):
@@ -188,7 +205,8 @@ async def test_request_has_no_tools_and_single_user_message(settings, role, mode
     assert body["system"] == SYSTEM_PROMPTS[role]
     assert "scripts/test.sh" not in body["system"]  # repository data stays in the envelope
     assert (body["model"], body["max_tokens"]) == (model, MAX_OUTPUT_TOKENS)
-    assert list(body["output_config"]) == ["format"]  # no effort value is specified (MPI 5.1)
+    assert set(body["output_config"]) == {"effort", "format"}
+    assert body["output_config"]["effort"] == "low"
     assert "proposed" not in json.dumps(body["messages"])
 
 
@@ -217,7 +235,7 @@ async def test_request_body_matches_messages_parse(settings):
         await client.messages.parse(
             model=HAIKU, max_tokens=MAX_OUTPUT_TOKENS, system=SYSTEM_PROMPTS["classify"],
             messages=[{"role": "user", "content": render_envelope(req)}],
-            output_format=ClassifyOutput, timeout=30,
+            output_format=ClassifyOutput, output_config={"effort": "low"}, timeout=30,
         )  # fmt: skip
 
     assert stub.bodies[0] == stub.bodies[1]
@@ -228,11 +246,12 @@ async def test_sdk_client_uses_egress_transport(settings, monkeypatch):
     real = anthropic.AsyncAnthropic
     monkeypatch.setattr(anthropic, "AsyncAnthropic", lambda **kw: built.append(kw) or real(**kw))
     stub = Stub(message(HAIKU))
-    egress = EgressClient(DEFAULT_ALLOWED_HOSTS, transport=httpx.MockTransport(stub))
+    egress = egress_for(stub)
     http = egress.sdk_http_client()
     monkeypatch.setattr(egress, "sdk_http_client", lambda: http)
+    provider = AnthropicProvider.from_settings(settings(), egress=egress, audit=Events())
 
-    await call(AnthropicProvider(settings(), egress), model=HAIKU)
+    await call(provider, model=HAIKU)
 
     assert built[0]["http_client"] is http
     assert (built[0]["max_retries"], built[0]["timeout"]) == (0, 30)
@@ -250,28 +269,101 @@ async def test_egress_allowlist_blocks_model_traffic(settings):
     assert stub.sent == []
 
 
-async def test_from_settings_allows_the_configured_base_url_host(settings, monkeypatch):
-    seen: list[frozenset] = []
+async def test_from_settings_uses_injected_egress_and_audit(settings, monkeypatch):
+    stub = Stub(message(HAIKU))
+    egress, audit = egress_for(stub), Events()
 
-    def record(hosts, **kw):
-        seen.append(hosts)
-        return EgressClient(hosts, **kw)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("the provider must not build or close an egress client")
 
-    monkeypatch.setattr("contextproof_agent.model.anthropic_provider.EgressClient", record)
-    config = settings(
-        CPA_EGRESS_EXTRA_HOSTS="proxy.example.invalid",
-        ANTHROPIC_BASE_URL="https://proxy.example.invalid",
-    )
+    monkeypatch.setattr(EgressClient, "__init__", forbidden)
+    monkeypatch.setattr(EgressClient, "aclose", forbidden)
 
-    provider = AnthropicProvider.from_settings(config)
+    provider = AnthropicProvider.from_settings(settings(), egress=egress, audit=audit)
+    await call(provider, model=HAIKU)
 
-    assert seen == [DEFAULT_ALLOWED_HOSTS | {"proxy.example.invalid"}]
+    assert (provider.egress, provider.audit) == (egress, audit)
+    assert len(stub.sent) == 1
     assert (provider.name, provider.supports) == ("anthropic", {"classify", "verify"})
+    for missing in ({"egress": egress}, {"audit": audit}, {}):
+        with pytest.raises(TypeError):
+            AnthropicProvider.from_settings(settings(), **missing)
 
 
 def test_missing_key_is_a_config_error(make_settings):
     with pytest.raises(ConfigError, match="ANTHROPIC_API_KEY"):
-        AnthropicProvider.from_settings(make_settings())
+        AnthropicProvider.from_settings(make_settings(), egress=egress_for(Stub()), audit=Events())
+
+
+def runtime_for(tmp_path, **env):
+    config = load_settings(
+        {
+            "GITHUB_WEBHOOK_SECRET": SECRET,
+            "CPA_DB_PATH": str(tmp_path / "runtime.db"),
+            "CPA_CLASSIFIER_PROVIDER": "anthropic",
+            "CPA_VERIFIER_PROVIDER": "anthropic",
+            "ANTHROPIC_API_KEY": KEY,
+        }
+        | env
+    )
+    return build_runtime(config, forge=FakeForge(make_snapshot()))
+
+
+def adapters(runtime) -> list[AnthropicProvider]:
+    context = runtime.worker._context_for
+    job = SimpleNamespace(job_id="j", attempt_no=1, trigger=make_snapshot().trigger, cost_usd=0.0)
+    ctx = context(job)
+    return [ctx.classifier.inner, ctx.verifier.inner]
+
+
+async def test_runtime_shares_one_egress_client_with_both_adapters(tmp_path, monkeypatch):
+    built: list[frozenset] = []
+
+    def recording(hosts, **kw):
+        built.append(hosts)
+        return EgressClient(hosts, **kw)
+
+    monkeypatch.setattr("contextproof_agent.runtime.wiring.EgressClient", recording)
+    runtime = runtime_for(
+        tmp_path,
+        CPA_EGRESS_EXTRA_HOSTS="proxy.example.invalid",
+        ANTHROPIC_BASE_URL="https://proxy.example.invalid",
+    )
+
+    classifier, verifier = adapters(runtime)
+
+    assert built == [DEFAULT_ALLOWED_HOSTS | {"proxy.example.invalid"}]
+    assert classifier.egress is verifier.egress is runtime.egress
+    assert classifier.audit is verifier.audit is runtime.audit
+    await runtime.aclose()
+
+
+async def test_blocked_sdk_request_audited(tmp_path):
+    """The runtime's own egress client and audit log, with a host that is not allowed."""
+    runtime = runtime_for(tmp_path)
+    provider, _ = adapters(runtime)
+    blocked = provider.settings.model_copy(
+        update={"anthropic_base_url": "https://evil.example.invalid"}
+    )
+    provider.settings = blocked
+
+    with pytest.raises(ModelPermanentError, match="egress"):
+        await call(provider, model=HAIKU)
+
+    (event,) = [e for e in runtime.audit.events if e.type == "egress.blocked"]
+    assert event.payload["host"] == "evil.example.invalid"
+    await runtime.aclose()
+
+
+async def test_runtime_aclose_closes_egress(tmp_path):
+    runtime = runtime_for(tmp_path)
+    provider, _ = adapters(runtime)
+    http = provider.egress
+
+    await runtime.aclose()
+
+    with pytest.raises(RuntimeError):
+        await http.request("GET", "https://api.github.com/")
 
 
 @pytest.mark.parametrize("role", ["classify", "verify"])
@@ -488,7 +580,77 @@ async def test_failed_retry_keeps_the_reservation(settings, db, audit, job_id):
     assert row["cost_usd"] == pytest.approx(expected_estimate(req, HAIKU))
 
 
+# --- stop reason and effort ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("stop", "expected"), [("max_tokens", ModelOutputTruncated), ("refusal", ModelRefusal)]
+)
+@pytest.mark.parametrize("text", ["not json", None], ids=["invalid-text", "valid-text"])
+async def test_stop_reason_checked_before_validation(settings, stop, expected, text):
+    config = settings(CPA_VERIFIER_MODEL=HAIKU)
+    stub = Stub(message(HAIKU, text, stop=stop))
+
+    with pytest.raises(expected):
+        await call(provider_for(config, stub), model=HAIKU)
+
+
+async def test_max_tokens_without_text_block_is_truncated(settings):
+    thinking = [{"type": "thinking", "thinking": "", "signature": "s"}]
+    stub = Stub(message(HAIKU, content=thinking, stop="max_tokens"))
+
+    with pytest.raises(ModelOutputTruncated):
+        await call(provider_for(settings(), stub), model=HAIKU)
+
+
+async def test_effort_sent_from_settings(settings):
+    config = settings(
+        CPA_CLASSIFIER_MODEL=HAIKU,
+        CPA_VERIFIER_MODEL=SONNET,
+        CPA_CLASSIFIER_EFFORT="medium",
+        CPA_VERIFIER_EFFORT="high",
+    )
+    stub = Stub(refusal(HAIKU), message(SONNET), message(SONNET, answer_text("verify", "e1")))
+    provider = provider_for(config, stub)
+
+    await call(provider, "classify", HAIKU)
+    await call(provider, "verify", SONNET)
+
+    # The effort belongs to the role, also on the refusal retry.
+    assert [body["output_config"]["effort"] for body in stub.bodies] == ["medium", "medium", "high"]
+
+
+@pytest.mark.parametrize("variable", ["CPA_CLASSIFIER_EFFORT", "CPA_VERIFIER_EFFORT"])
+def test_unsupported_effort_is_a_config_error(settings, variable):
+    with pytest.raises(ConfigError, match=variable):
+        settings(**{variable: "max"})
+
+
 # --- record mode ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("reply", [message(HAIKU), message(HAIKU, "{", stop="max_tokens")])
+async def test_fixture_write_failure_returns_result_and_audits(settings, tmp_path, reply):
+    """A paid answer is never lost to a recording problem."""
+    blocker = tmp_path / "not-a-directory"
+    blocker.write_text("")
+    config = settings(CPA_RECORD_REPLAY="1", CPA_REPLAY_DIR=str(blocker))
+    audit = Events()
+    provider = provider_for(config, Stub(reply), audit=audit)
+    req = classify_request("e1")
+
+    if reply["stop_reason"] == "max_tokens":
+        with pytest.raises(ModelOutputTruncated):
+            await call(provider, model=HAIKU, req=req)
+    else:
+        result = await call(provider, model=HAIKU, req=req)
+        assert result.output.verdicts and result.usage.cost_usd > 0
+
+    ((actor, kind, payload, run_id),) = audit.rows
+    assert (actor, kind, run_id) == ("model", "replay.fixture_write_failed", req.meta.run_id)
+    assert payload["role"] == "classify"
+    assert payload["request_hash"] == request_hash("classify", HAIKU, req.payload)
+    assert str(blocker) not in json.dumps(payload)
 
 
 @pytest.mark.parametrize("role", ["classify", "verify"])

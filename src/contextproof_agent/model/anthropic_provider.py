@@ -1,8 +1,7 @@
 """The Anthropic adapter and the only module that imports the model SDK (MPI section 5.1).
 
-One attempt per request (the RetryPolicy owns retries); the only second request is the refusal
-retry. A failed but billed call carries `context["usage"]`. The raw body is read because
-`messages.parse` validates the text before `stop_reason` is visible to the caller.
+One attempt per request; the only second request is the refusal retry. A failed but billed call
+carries `context["usage"]`. The raw body is read so `stop_reason` comes first (ADR-025).
 """
 
 import logging
@@ -12,6 +11,7 @@ from typing import Literal, Self
 import anthropic
 from pydantic import SecretStr, ValidationError
 
+from contextproof_agent.audit.log import AuditLog
 from contextproof_agent.config import Settings
 from contextproof_agent.domain.errors import (
     ConfigError,
@@ -43,7 +43,7 @@ from contextproof_agent.model.replay_provider import (
     write_replay_fixture,
 )
 from contextproof_agent.model.usage import MAX_TOKENS, reported_usage
-from contextproof_agent.security.egress import DEFAULT_ALLOWED_HOSTS, EgressClient
+from contextproof_agent.security.egress import EgressClient
 from contextproof_agent.security.redact import redact
 
 BASE_URL = "https://api.anthropic.com"
@@ -75,11 +75,10 @@ def sdk_client(
     )
 
 
-def request_params(role: Role, request: Request, model: str, *, fallback: bool) -> dict:
-    """One structured request: static system prompt, one user message, no tools.
-
-    `output_config.format` is the body `messages.parse(output_format=...)` builds.
-    """
+def request_params(
+    role: Role, request: Request, model: str, *, fallback: bool, effort: str | None
+) -> dict:
+    """No tools; `output_config.format` is the body `messages.parse(output_format=...)` builds."""
     schema = anthropic.transform_schema(WIRE_MODELS[role])
     params = {
         "model": model,
@@ -88,6 +87,8 @@ def request_params(role: Role, request: Request, model: str, *, fallback: bool) 
         "messages": [{"role": "user", "content": render_envelope(request)}],
         "output_config": {"format": {"type": "json_schema", "schema": schema}},
     }
+    if effort:
+        params["output_config"]["effort"] = effort
     if fallback:
         params |= {"betas": [FALLBACK_BETA], "fallbacks": "default"}
     return params
@@ -127,10 +128,7 @@ def _hop_usage(hop: object, requested: str, extra: Mapping) -> tuple:
 
 
 def billed_usage(body: dict, requested: str, extra: Mapping) -> ModelUsage:
-    """Usage of the whole call: a server-side fallback lists one entry per billed attempt.
-
-    An attempt by an unlisted or unnamed model is priced as the requested model.
-    """
+    """All billed attempts; an unlisted or unnamed model is priced as the requested one."""
     answered = _model_id(body.get("model"), requested)
     usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
     hops = usage.get("iterations")
@@ -199,18 +197,16 @@ class AnthropicProvider:
     name = "anthropic"
     supports: frozenset[Role] = frozenset({"classify", "verify"})
 
-    def __init__(self, settings: Settings, egress: EgressClient) -> None:
+    def __init__(self, settings: Settings, egress: EgressClient, audit: AuditLog) -> None:
         if settings.anthropic_api_key is None:
             raise ConfigError("ANTHROPIC_API_KEY", "required when a role uses anthropic")
         self.settings = settings
-        self.egress = egress
+        self.egress = egress  # owned and closed by the composition root (ADR-025)
+        self.audit = audit
 
     @classmethod
-    def from_settings(cls, settings: Settings) -> Self:
-        # ponytail: no audit log reaches the factory, so a blocked model request is logged
-        # but not audited. Pass the composition root's egress client to fix that.
-        hosts = DEFAULT_ALLOWED_HOSTS | frozenset(settings.egress_extra_hosts)
-        return cls(settings, EgressClient(hosts))
+    def from_settings(cls, settings: Settings, *, egress: EgressClient, audit: AuditLog) -> Self:
+        return cls(settings, egress, audit)
 
     async def classify(
         self, req: ClassifyRequest, *, model: str, timeout_s: float
@@ -229,19 +225,16 @@ class AnthropicProvider:
             output, usage = await self._answer(role, req, model, timeout_s)
         except ModelOutputTruncated as err:
             err.context["request_hash"] = req_hash
-            self._record(role, req, req_hash, TRUNCATED, model=err.context["usage"].model)
+            await self._record(role, req, req_hash, TRUNCATED, model=err.context["usage"].model)
             raise
         result = kind(output=output, usage=usage, request_hash=req_hash)
-        self._record(role, req, req_hash, result, model=usage.model)
+        await self._record(role, req, req_hash, result, model=usage.model)
         return result
 
     async def _answer(
         self, role: Role, req: Request, model: str, timeout_s: float
     ) -> tuple[Output, ModelUsage]:
-        """One attempt, plus the refusal retry for a model without server-side fallback.
-
-        The reservation covers the requested model only; both attempts are reported.
-        """
+        """One attempt, plus one refusal retry for a model without server-side fallback."""
         try:
             return await self._attempt(role, req, model, timeout_s)
         except ModelRefusal as refused:
@@ -256,8 +249,6 @@ class AnthropicProvider:
             if second := err.context.get("usage"):
                 err.context["usage"] = _combined(first, second)
             raise
-        if role == "verify":
-            logger.warning("verifier answered by the classifier's model: not independent")
         return output, _combined(first, usage)
 
     def _retry_model(self, role: Role, model: str) -> str | None:
@@ -274,9 +265,13 @@ class AnthropicProvider:
     async def _attempt(
         self, role: Role, req: Request, model: str, timeout_s: float
     ) -> tuple[Output, ModelUsage]:
-        key, base_url = self.settings.anthropic_api_key, self.settings.anthropic_base_url
+        settings = self.settings
+        key, base_url = settings.anthropic_api_key, settings.anthropic_base_url
         client = sdk_client(key, self.egress, timeout_s=timeout_s, base_url=base_url)
-        params = request_params(role, req, model, fallback=model in SERVER_FALLBACK_MODELS)
+        # The role's effort, also when the other role's model answers it.
+        efforts = {"classify": settings.classifier_effort, "verify": settings.verifier_effort}
+        fallback = model in SERVER_FALLBACK_MODELS
+        params = request_params(role, req, model, fallback=fallback, effort=efforts[role])
         try:
             body = await send_raw(client, params)
         except anthropic.APIError as err:
@@ -286,12 +281,20 @@ class AnthropicProvider:
             raise ModelSchemaError("response body is not JSON") from err
         if not isinstance(body, dict):
             raise ModelSchemaError("response body is not an object")
-        usage = billed_usage(body, model, self.settings.extra_model_prices)
+        usage = billed_usage(body, model, settings.extra_model_prices)
         return _read_answer(role, body, usage), usage
 
-    def _record(self, role: Role, req: Request, req_hash: str, answer: Recorded, *, model: str):
-        """Record mode. The payload was redacted by the request builder (LLD section 9)."""
-        if self.settings.record_replay:
-            payload = req.payload.model_dump(mode="json")
-            directory = self.settings.replay_dir
+    async def _record(
+        self, role: Role, req: Request, req_hash: str, answer: Recorded, *, model: str
+    ) -> None:
+        """The payload is already redacted. A failed write never loses a paid answer."""
+        if not self.settings.record_replay:
+            return
+        payload, directory = req.payload.model_dump(mode="json"), self.settings.replay_dir
+        try:
             write_replay_fixture(role, req_hash, payload, answer, directory, recorded_model=model)
+        except (OSError, ValueError) as err:
+            failure = {"role": role, "request_hash": req_hash, "error": type(err).__name__}
+            await self.audit.append(
+                "model", "replay.fixture_write_failed", failure, req.meta.run_id
+            )

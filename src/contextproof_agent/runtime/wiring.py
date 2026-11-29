@@ -57,7 +57,7 @@ class Runtime:
     forge: ForgePort
     worker: Worker
     watcher: ControlWatcher
-    egress: EgressClient | None = None  # only when this module built the forge
+    egress: EgressClient | None = None  # shared by the forge and the model adapters
 
     def close(self) -> None:
         self.db.close()
@@ -89,13 +89,10 @@ def _is_verifier_independent(settings: Settings) -> bool:
     return classifier != (settings.verifier_provider, settings.verifier_model)
 
 
-def _build_forge(
-    make_forge: Callable[..., ForgePort], settings: Settings, **deps: object
-) -> tuple[ForgePort, EgressClient]:
+def _build_egress(settings: Settings, audit: AuditLog) -> EgressClient:
     # No `loopback_port`: forge and SDK clients never reach the local server.
     hosts = DEFAULT_ALLOWED_HOSTS | frozenset(settings.egress_extra_hosts)
-    egress = EgressClient(hosts, audit=deps["audit"])
-    return make_forge(settings, egress=egress, **deps), egress
+    return EgressClient(hosts, audit=audit)
 
 
 def _trace_export(db: Database, settings: Settings) -> Callable[[str], Awaitable[object]] | None:
@@ -110,20 +107,21 @@ def build_runtime(
 ) -> Runtime:
     """Wire the process. `provider` replaces both model roles (tests and harnesses)."""
     make_forge = None if forge else _forge_factory()
-    classifier = provider or get_provider("classify", settings)[0]
-    verifier = provider or get_provider("verify", settings)[0]
     db = Database(settings.db_path)
     db.migrate()
     audit = AuditLog(db, settings.secret_values())
     prepare_ledger(db, audit, settings)
+    egress = _build_egress(settings, audit)
+    live = {"egress": egress, "audit": audit}
+    classifier = provider or get_provider("classify", settings, **live)[0]
+    verifier = provider or get_provider("verify", settings, **live)[0]
     classifier = MeteredProvider(classifier, db, audit, settings)
     verifier = MeteredProvider(verifier, db, audit, settings)
     actions, control = ActionStore(db), ControlStore(db)
     inflight = InFlightRegistry(kill_state_reader(control))
     close_admission_at_startup(control, inflight)
-    egress = None
     if make_forge:  # after the registry: LocalForge runs git under the kill switch
-        forge, egress = _build_forge(make_forge, settings, audit=audit, db=db, inflight=inflight)
+        forge = make_forge(settings, egress=egress, audit=audit, db=db, inflight=inflight)
     killswitch = KillSwitch(control, inflight, audit)
     gateway = ActionGateway(forge, actions, control, audit, settings, inflight)
     independent = _is_verifier_independent(settings)

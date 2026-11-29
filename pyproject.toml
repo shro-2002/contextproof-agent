@@ -39,6 +39,7 @@ asyncio_default_fixture_loop_scope = "function"
 pythonpath = ["."]
 addopts = "--import-mode=importlib"
 norecursedirs = ["trap-pack"]
+markers = ["live: spends model credits; runs only with CPA_LIVE_TESTS=1"]
 
 [dependency-groups]
 dev = [

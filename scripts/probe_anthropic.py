@@ -101,10 +101,10 @@ def synthetic_request(entries: int) -> ClassifyRequest:
 def request_kwargs(probe: Probe) -> dict:
     """The adapter's own request, with this probe's limits."""
     request = synthetic_request(probe.entries)
-    params = adapter.request_params("classify", request, probe.model, fallback=probe.fallback)
+    params = adapter.request_params(
+        "classify", request, probe.model, fallback=probe.fallback, effort=probe.effort
+    )
     params["max_tokens"] = probe.max_tokens
-    if probe.effort:
-        params["output_config"] |= {"effort": probe.effort}
     if probe.sdk_parse:
         del params["output_config"]["format"]
         params["output_format"] = ClassifyOutput
