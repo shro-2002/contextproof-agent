@@ -7,9 +7,21 @@ from typing import Literal
 
 from contextproof_agent.domain.errors import ForgePermanentError
 from contextproof_agent.domain.models import ChangedFile, RepoRef, Snapshot, Trigger
+from tests.helpers.builders import INSTRUCTIONS
 
 CONFLICT = 422
 REPAIR_HEAD = re.compile(r"contextproof/repair/pr-[0-9]{1,8}-[0-9a-f]{7}")
+
+
+def _scenario_tree(snapshot: Snapshot) -> dict[tuple[str, str], str]:
+    """The files `make_snapshot` describes: the documented script moves in this PR."""
+    base, head = snapshot.merge_base_sha, snapshot.trigger.head_sha
+    return {
+        (base, "AGENTS.md"): INSTRUCTIONS,
+        (base, "scripts/test.sh"): "",
+        (head, "AGENTS.md"): INSTRUCTIONS,
+        (head, "tools/test.sh"): "",
+    }
 
 
 class FakeForge:
@@ -28,7 +40,7 @@ class FakeForge:
         pr_head: str | None = None,
     ) -> None:
         self._snapshot = snapshot
-        self.files = files or {}
+        self.files = _scenario_tree(snapshot) if files is None else files
         self.pr_head = pr_head or snapshot.trigger.head_sha
         self.writes: list[tuple[str, dict]] = []
         self.before_send: dict[str, asyncio.Event] = {}
