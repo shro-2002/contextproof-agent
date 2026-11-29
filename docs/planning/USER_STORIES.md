@@ -11,8 +11,8 @@ Sizes: S 1.5 h, M 3.5 h, L 7 h of Sonnet time including tests.
 | WP-01 | Walking skeleton (scaffold, `cli/`, contracts, `run_git`, fakes, stub stages, gate test) | S0 | P0 | M | none | done |
 | WP-02 | Store (DB executor, schema, jobs and attempts, transition table) | S0 | P0 | M | 01 | done |
 | WP-03 | Instruction discovery and entry extraction | 1 Truth | P0 | M | 01 | done |
-| WP-04 | Claim tokens and deterministic evidence | 1 Truth | P0 | M | 03 | todo |
-| WP-05 | Policy registry (default branch) and structural guard | 1 Truth | P0 | M | 03 | todo |
+| WP-04 | Claim tokens and deterministic evidence | 1 Truth | P0 | M | 03 | done |
+| WP-05 | Policy registry (default branch) and structural guard | 1 Truth | P0 | M | 03 | done |
 | WP-06 | Deterministic repair builder, validator R1-R10, planning | 1 Truth | P0 | L | 04, 05 | todo |
 | WP-07 | Report composer and REPORTING stage | 1 Truth | P0 | M | 01, 13 | done |
 | WP-08 | Audit log, contiguous export, anchor, verify | 2 Runtime | P0 | M | 02, 13 | done |
@@ -21,12 +21,12 @@ Sizes: S 1.5 h, M 3.5 h, L 7 h of Sonnet time including tests.
 | WP-11 | Runtime: transitions, retries, restart, supersession, rerun | 2 Runtime | P0 | L | 02, 09 | done |
 | WP-12 | Dashboard, SSE, control API | 2 Runtime | P0 | M | 08, 09 | todo |
 | WP-13 | Egress, redaction, safe rendering | 3 Edges | P0 | M | 01 | done |
-| WP-14 | LocalForge (async isolated git, plumbing commits) | 3 Edges | P0 | L | 02, 03 | todo |
+| WP-14 | LocalForge (async isolated git, plumbing commits) | 3 Edges | P0 | L | 02, 03 | done |
 | WP-15 | Webhook ingress hardening | 3 Edges | P0 | S | 02 | done |
 | WP-16 | Provider registry, pricing, budget, replay | 3 Edges | P0 | M | 02 | done |
 | WP-17 | Anthropic adapter (live check day one) | 3 Edges | P0 | M | 01 (probe); 13, 16 | todo |
 | WP-18 | Prompt builder and classify stage | 3 Edges | P0 | M | 16, 13 | done |
-| WP-19 | Independent verifier | 3 Edges | P0 | S | 18 | todo |
+| WP-19 | Independent verifier | 3 Edges | P0 | S | 18 | done |
 | WP-20 | GitHubForge (merge base, Git Data API writes) | 3 Edges | P0 | L | 13, 14, 03 | todo |
 | WP-21 | Judge path (`demo run`, `demo kill`) | Proof | P0 | M | V1, 12, 16, 18 | todo |
 | WP-22 | Live GitHub sandbox and smoke run | Proof | P0 | M | 20, 21, 15 | todo |
@@ -62,6 +62,10 @@ Recorded by the merging session. All results are from `main` at `ee1511e`, 2026-
 | WP-10 | `3ddfff1`..`ed0140f` | merged with WP-11; AC1-AC19; gates on main: 1665 passed, G4 576 |
 | WP-11 | `a0ba8fc`..`177fc27` | AC1-AC11 (AC12 moved to WP-21 AC8); evidence and planning stubs hold placeholders that WP-04 and WP-06 must replace; no real forge or model exercised |
 | WP-03, WP-16 follow-ups | `f7a2bdb`, `f638dc5` | ruling d3c1b71; gates on main: 1702 passed, G4 577 |
+| WP-04 | `f5529b8`, `9ff3de6` | gates on main: 1800 passed, G4 577; design choices await architect |
+| WP-05 | `445694f`, `35b1a9c` | gates on main: 1908 passed, G4 577; fail-closed spec gaps await architect |
+| WP-19 | `03ea3f1` | gates on main: 1947 passed, G4 577; verifier-fallback independence not reported |
+| WP-14 | up to `1140a0d` | gates on main: 2001 passed, G4 594; `local.py` over the 300-line convention |
 
 Gates on `main`: ruff clean; 180 tests passed; G4 `tests/security` 35 passed (SEC-12a, SEC-18 hostile configuration); gitleaks and token-pattern scan clean; 37 black-box probes passed; 19 of 19 removed protections caused a test failure; clean clone 180 passed. Advisory mypy: 15 findings, all gateway parameter narrowing (WP-10 AC15).
 
