@@ -391,6 +391,22 @@ def test_incomplete_file_reports_an_edit_beside_a_huge_span(old, new):
     assert changes(guard(base, head, incomplete=OVERSIZED)) == [("SEC-1", "context")]
 
 
+@pytest.mark.parametrize(
+    ("rewritten", "count", "is_capped"),
+    [(25, 50, False), (26, 50, True), (400, 50, True)],
+    ids=["at-the-cap", "just-over", "far-over"],
+)
+def test_cause_list_capped_never_exempt(rewritten, count, is_capped):
+    """In-place rewrites could all be repairs; a cut list carries a `line:` cause."""
+    bullets = "".join(f"- old {n}\n" for n in range(rewritten))
+    base = f"## Rules\n{PROTECTED}\n{bullets}"
+
+    causes = only(guard(base, base.replace("- old", "- new"))).cause_entry_ids
+
+    assert len(causes) == len(set(causes)) == count
+    assert [c for c in causes if c.startswith("line:")] == (["line:2"] if is_capped else [])
+
+
 def stage_output(**overrides):
     snapshot = make_snapshot(overrides.pop("trigger", None))
     changed = ChangedFile(path=PATH, status="modified", previous_path=None)

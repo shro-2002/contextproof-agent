@@ -176,6 +176,34 @@ def test_match_marks_entry_case_insensitive():
     assert [e.protected for e in entries] == [False, False]
 
 
+@pytest.mark.parametrize(
+    ("match", "text"),
+    [
+        ("auth middleware", "- All routes use the Auth\n  middleware.\n"),
+        ("auth   middleware", "- All routes use the auth\tmiddleware.\n"),
+        ("auth\nmiddleware", "- All routes use the auth middleware.\n"),
+        ("don't log", "- Don\u2019t\n  log secrets.\n"),
+        ("\u201cprod\u201d keys", '- Never copy "prod" keys.\n'),
+    ],
+    ids=["wrapped-entry", "spacing", "wrapped-rule", "curly-entry", "curly-rule"],
+)
+def test_match_phrase_wrapped_across_lines(match, text):
+    entries = entries_of(text)
+    rules = [rule(match=match)]
+
+    assert mark_entries(entries, rules)[0].policy_rule_id == "SEC-1"
+    assert dangling_rules(rules, entries) == []
+
+
+def test_blank_match_protects_nothing_and_dangles():
+    """Normalised away, it would otherwise be a substring of every entry."""
+    entries = entries_of("- All routes use the auth middleware.\n")
+    rules = [rule(match=" \n ")]
+
+    assert mark_entries(entries, rules)[0].protected is False
+    assert dangling_rules(rules, entries) == ["SEC-1"]
+
+
 def test_match_is_limited_to_the_rule_file():
     entries = entries_of("- All routes use the auth middleware\n", path="docs/AGENTS.md")
 

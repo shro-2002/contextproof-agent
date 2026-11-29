@@ -12,9 +12,10 @@ from difflib import SequenceMatcher
 from functools import cached_property
 
 from contextproof_agent.domain.models import Entry, GuardFinding, PolicyRule
-from contextproof_agent.policy.registry import first_matching_rule, text_matches
+from contextproof_agent.policy.registry import first_matching_rule, normalise, text_matches
 
 CONTEXT_LINES = 3
+MAX_CAUSES = 50
 # ponytail: difflib is superlinear and the head file is PR-controlled. A longer span
 # between the first and last differing line is compared coarsely (`_coarse_spans`).
 MAX_DIFF_LINES = 2_000
@@ -44,8 +45,14 @@ class _Version:
         return {n: e for e in self.entries for n in range(e.line_start - 1, e.line_end)}
 
     @cached_property
-    def text(self) -> str:
-        return "\n".join(self.lines or [])
+    def parsed(self) -> list[tuple[str, str]]:
+        """Each entry text with its normalised form, for matching rules."""
+        return [(entry.text, normalise(entry.text)) for entry in self.entries]
+
+    @cached_property
+    def whole(self) -> list[tuple[str, str]]:
+        text = "\n".join(self.lines or [])
+        return [(text, normalise(text))]
 
     @cached_property
     def unparsed(self) -> str:
@@ -195,8 +202,8 @@ def _removal(entry: Entry, rule: PolicyRule, pair: _Comparison) -> GuardFinding 
     if not (pair.is_complete or _is_gone(entry, pair.head)):
         return None
     # An incomplete file may still carry the rule beyond what was parsed.
-    texts = [e.text for e in pair.head.entries] if pair.is_complete else [pair.head.text]
-    is_kept = any(text_matches(rule, text, text.lower()) for text in texts)
+    searched = pair.head.parsed if pair.is_complete else pair.head.whole
+    is_kept = any(text_matches(rule, text, normalised) for text, normalised in searched)
     return GuardFinding(
         rule_id=rule.id,
         entry_id=entry.entry_id,
@@ -215,6 +222,15 @@ def _section_detail(is_added: bool, is_removed: bool) -> str:
     return f"change within {CONTEXT_LINES} lines"
 
 
+def _capped(causes: Sequence[str], kept: Entry) -> tuple[str, ...]:
+    """At most `MAX_CAUSES`. A cut list leads with a never-exempt `line:` cause."""
+    unique = tuple(dict.fromkeys(causes))
+    if len(unique) <= MAX_CAUSES:
+        return unique
+    marker = f"line:{kept.line_start}"
+    return tuple(dict.fromkeys((marker, *unique)))[:MAX_CAUSES]
+
+
 def _surroundings(entry: Entry, rule: PolicyRule, pair: _Comparison) -> GuardFinding | None:
     """One `context` finding for a rule that is present under the same headings."""
     kept = pair.head.by_id[entry.entry_id]
@@ -231,7 +247,7 @@ def _surroundings(entry: Entry, rule: PolicyRule, pair: _Comparison) -> GuardFin
         entry_id=entry.entry_id,
         change="context",
         detail=_section_detail(bool(added), bool(removed)),
-        cause_entry_ids=tuple(dict.fromkeys(causes)),
+        cause_entry_ids=_capped(causes, kept),
     )
 
 

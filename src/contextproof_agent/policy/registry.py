@@ -5,9 +5,11 @@ Pure functions. The caller passes the policy text of the default-branch tip (ADR
 
 import re
 from collections.abc import Mapping, Sequence
+from functools import lru_cache
 
 import yaml
 
+from contextproof_agent.analysis.instructions import TYPOGRAPHIC_QUOTES
 from contextproof_agent.domain.models import Entry, PolicyLoadResult, PolicyRule
 
 MAX_POLICY_BYTES = 64 * 1024
@@ -143,18 +145,30 @@ def load_policy(text: str | None) -> PolicyLoadResult:
     )
 
 
-def text_matches(rule: PolicyRule, text: str, lowered: str) -> bool:
-    """Whether `text` carries the rule's phrase or anchor. `lowered` is `text.lower()`."""
-    if rule.match is not None:
-        return rule.match.lower() in lowered
-    return f"<!-- {rule.anchor} -->" in text
+def normalise(text: str) -> str:
+    """As for normative detection (LLD section 3.1), so wrapped and curly phrases match."""
+    return " ".join(text.translate(TYPOGRAPHIC_QUOTES).split()).lower()
+
+
+# One rule is compared with thousands of texts: normalise its phrase once.
+_phrase = lru_cache(maxsize=MAX_RULES)(normalise)
+
+
+def text_matches(rule: PolicyRule, text: str, normalised: str) -> bool:
+    """Whether `text` carries the rule's phrase or anchor. `normalised` is `normalise(text)`."""
+    if rule.match is None:
+        return f"<!-- {rule.anchor} -->" in text
+    phrase = _phrase(rule.match)
+    # A blank phrase would be inside every text: it matches nothing, so the rule dangles.
+    return bool(phrase) and phrase in normalised
 
 
 def first_matching_rule(rules: Sequence[PolicyRule], entry: Entry) -> PolicyRule | None:
-    lowered = entry.text.lower()
-    return next(
-        (r for r in rules if r.file == entry.file and text_matches(r, entry.text, lowered)), None
-    )
+    candidates = [rule for rule in rules if rule.file == entry.file]
+    if not candidates:
+        return None
+    normalised = normalise(entry.text)
+    return next((r for r in candidates if text_matches(r, entry.text, normalised)), None)
 
 
 def _marked(entry: Entry, rule: PolicyRule | None) -> Entry:
@@ -175,12 +189,12 @@ def dangling_rules(
     incomplete_files: frozenset[str] = frozenset(),
 ) -> list[str]:
     """Rules matching nothing at the default-branch tip, unless their file was not read in full."""
-    tip = [(entry, entry.text.lower()) for entry in default_tip_entries]
+    tip = [(entry, normalise(entry.text)) for entry in default_tip_entries]
     return [
         rule.id
         for rule in rules
         if rule.file not in incomplete_files
-        and not any(e.file == rule.file and text_matches(rule, e.text, low) for e, low in tip)
+        and not any(e.file == rule.file and text_matches(rule, e.text, norm) for e, norm in tip)
     ]
 
 
