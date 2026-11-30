@@ -10,7 +10,7 @@ Developer Workflow.
 
 When a pull request changes code, keep the repository's AI instruction files true: repair entries the change made false where evidence proves the fix, report the invalidations that need judgement, and flag edits that undermine a protected rule. From webhook to repair PR, no human acts. A human only merges.
 
-In the live GitHub run on 2026-11-30, PR #1 received repair PR #2 29 s after it was opened, with no human input in between (see [README.md](README.md#evidence)).
+In the live GitHub run on 2026-11-30, repair PR #2 was created 28 s after PR #1 by GitHub `created_at` (29 s to the agent's recorded API confirmation), with no human input in between (see [README.md](README.md#evidence)).
 
 ## Architecture (summary)
 
@@ -36,13 +36,13 @@ Single Python process: webhook ingress -> durable job queue (SQLite, serial data
 |---|---|---|
 | Read PR files, file contents, trees, merge base | GitHub REST (read) | Allowlisted repository only; regular blobs only (symlinks and submodules ignored) |
 | `create_repair_branch` | Action gateway | One step via the Git Data API (blobs, tree, commit, ref); only `contextproof/repair/*`; 1 per run; at most 5 instruction files; only code-built token substitutions; never workflows or the policy file; ref re-checked before the PR opens |
-| `open_pull_request` | Action gateway | 1 open repair PR per source PR; never for forks or the agent's own PRs; never merges |
+| `open_pull_request` | Action gateway | 1 open repair PR per source PR, based on the source PR's branch; never for forks or the agent's own PRs (recognised by branch name, see [SAFETY.md](SAFETY.md#residual-risks) risk 10); never merges |
 | `upsert_comment` | Action gateway | 1 per PR; templated text; untrusted fragments in code spans; automation disclosure; audit anchor |
 | `set_status` | Action gateway | `contextproof/memory` (non-blocking by default) and `contextproof/policy-guard`; 2 per run |
 
 Every write waits a cancellable grace period (`CPA_ACTION_GRACE_MS`, default 1,500 ms) so the kill switch can stop it before it is sent.
 
-The model has no tools. It returns schema-validated labels, cited evidence ids and stale tokens; deterministic code decides everything after that.
+The model has no tools. It returns schema-validated labels, cited evidence ids and stale tokens. Deterministic code builds and authorises every action. A model label can add a finding for a human, or suppress one: a classifier `VALID` is final even when deterministic evidence shows the entry is stale ([SAFETY.md](SAFETY.md#residual-risks) risk 12).
 
 ## Permissions
 
@@ -55,7 +55,7 @@ Runtime (what the agent calls):
 | Role | Provider | Model id | Notes |
 |---|---|---|---|
 | Classifier | Anthropic | `claude-sonnet-5-5` | Structured output, no tools. Used in both live runs |
-| Verifier (independent quality control) | Anthropic | `claude-haiku-5-5` | Labels flagged entries itself; not a security boundary. Used in both live runs |
+| Verifier (independent quality control) | Anthropic | `claude-haiku-5-5` | Labels flagged entries without seeing the classifier's label; not a security boundary. If it refuses, the retry uses the classifier's model. Used in both live runs |
 | Judge path | Replay | Recorded outputs of the two models above | $0; labelled "replay of <model> (recorded, $0, not live)"; exact-request match only |
 | Test harness | Scripted | Fixed answers | Labelled "SCRIPTED ... not a live model run"; used by the Gate V1 acceptance harness |
 
@@ -69,4 +69,4 @@ Python 3.12 or later, git and uv. No keys for the judge path (`uv run contextpro
 
 ## Relationship disclosure
 
-The label taxonomy and some evaluation lessons come from the same author's separate research project for the Adaptive Intelligence Challenge (Adaption). No code or data is shared; all code here was written after Agentware kickoff. The owner asked the organisers on 2026-11-28 and was told the project is eligible if built in the 72-hour window (message not archived in this repository). We do not enter the Adaption partner challenge. Details: [docs/competition/PROJECT_RELATIONSHIP.md](docs/competition/PROJECT_RELATIONSHIP.md).
+The label taxonomy and some evaluation lessons come from the same author's separate research project for the Adaptive Intelligence Challenge (Adaption). No code or data is shared; all code here was written after Agentware kickoff. The owner asked the organisers on 2026-11-28 and was told the project is eligible if built in the 72-hour window (owner's report; the message is not archived in this repository). We do not enter the Adaption partner challenge. Details: [docs/competition/PROJECT_RELATIONSHIP.md](docs/competition/PROJECT_RELATIONSHIP.md).
