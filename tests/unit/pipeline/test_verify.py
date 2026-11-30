@@ -497,3 +497,38 @@ async def test_same_configured_model_is_not_independent(db, count):  # noqa: F81
     output = await verify.run(ctx)
 
     assert output.independent is False
+
+
+def classified_by(ctx: RunContext, *models: str) -> RunContext:
+    """Give the CLASSIFYING checkpoint one usage record per answering model."""
+    usage = tuple(
+        ModelUsage(provider="scripted", model=m, input_tokens=1, output_tokens=1, cost_usd=0.0)
+        for m in models
+    )
+    checkpoint = ctx.outputs["CLASSIFYING"]
+    ctx.outputs["CLASSIFYING"] = checkpoint.model_copy(update={"usage": usage})
+    return ctx
+
+
+@pytest.mark.parametrize(
+    ("classify_answers", "verify_answer", "independent"),
+    [
+        ((MODEL,), MODEL, False),
+        (("claude-sonnet-5-5", MODEL), MODEL, False),  # one batch is enough
+        (("replay of claude-haiku-5-5",), "claude-opus-5-5", False),  # configured verifier
+        (("claude-opus-5-5",), "replay of claude-opus-5-5", False),  # neither is configured
+        (("claude-sonnet-5-5",), MODEL, True),
+        (("claude-opus-5-5",), MODEL, True),
+    ],
+)
+async def test_independent_false_when_classifier_answered_by_verifier_model(
+    db,  # noqa: F811
+    classify_answers,
+    verify_answer,
+    independent,
+):
+    ctx = classified_by(stage(db, AnsweredBy(verify_answer), entries_(1)), *classify_answers)
+
+    output = await verify.run(ctx)
+
+    assert output.independent is independent

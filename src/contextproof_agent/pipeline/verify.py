@@ -122,12 +122,15 @@ def _answering_model(usage: ModelUsage) -> str:
     return usage.model.removeprefix(REPLAY_LABEL_PREFIX)
 
 
-def _is_independent(settings: Settings, usage: tuple[ModelUsage, ...]) -> bool:
-    """False if the classifier's model verifies: configured so, or answering after a
-    refusal retry or fallback (ADR-025).
+def _is_independent(
+    settings: Settings, classified: tuple[ModelUsage, ...], verified: tuple[ModelUsage, ...]
+) -> bool:
+    """False if any model serves both roles, whether configured for a role or answering
+    in it after a refusal retry or fallback (ADR-025 and its ruling on both stages).
     """
-    verifiers = {settings.verifier_model, *map(_answering_model, usage)}
-    return settings.classifier_model not in verifiers
+    classifiers = {settings.classifier_model, *map(_answering_model, classified)}
+    verifiers = {settings.verifier_model, *map(_answering_model, verified)}
+    return classifiers.isdisjoint(verifiers)
 
 
 async def _send_with_repeat(ctx: RunContext, request: VerifyRequest) -> VerifyResult:
@@ -192,7 +195,8 @@ def _results(
 
 async def run(ctx: RunContext) -> VerifyStageOutput:
     bundle = ctx.output("EVIDENCE", EvidenceBundle)
-    flagged = _flagged(ctx.output("CLASSIFYING", ClassifyStageOutput), bundle)
+    classified = ctx.output("CLASSIFYING", ClassifyStageOutput)
+    flagged = _flagged(classified, bundle)
     batches = _requests(ctx, bundle, flagged)
     ids = {ref: entry_id for _, ref_map in batches for ref, entry_id in ref_map.items()}
     answers: list[Answer] = []
@@ -211,5 +215,5 @@ async def run(ctx: RunContext) -> VerifyStageOutput:
         results=() if failed else _results(ids, found, flagged),
         usage=usage,
         failed=failed,
-        independent=_is_independent(ctx.settings, usage),
+        independent=_is_independent(ctx.settings, classified.usage, usage),
     )
