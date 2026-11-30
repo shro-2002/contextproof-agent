@@ -249,8 +249,9 @@ async def test_pull_requests_comments_and_statuses(db, repo):
     await forge.set_status(REPO, base, "contextproof/memory", "success", "done")
 
     assert url == f"local://local/demo-repo/pull/{number}"
-    assert await forge.find_open_pr_by_head(REPO, BRANCH) == url
-    assert await forge.find_open_pr_by_head(REPO, "feature") is None
+    assert await forge.find_open_pr_by_head(REPO, BRANCH, "feature") == url
+    assert await forge.find_open_pr_by_head(REPO, "feature", "feature") is None
+    assert await forge.find_open_pr_by_head(REPO, BRANCH, "main") is None
     assert await forge.get_pr_head_sha(REPO, number) == await forge.get_ref_sha(REPO, BRANCH)
     assert first == second
     assert await forge.find_comment_by_marker(REPO, number, "<!-- m -->") == (first, "two")
@@ -276,12 +277,12 @@ async def test_local_find_open_pr_by_head_agent_only(db, repo):
         return row["pr_number"]
 
     await record("human")
-    assert await forge.find_open_pr_by_head(REPO, BRANCH) is None
+    assert await forge.find_open_pr_by_head(REPO, BRANCH, "main") is None
 
     number = await record("agent")
-    assert (
-        await forge.find_open_pr_by_head(REPO, BRANCH) == f"local://local/demo-repo/pull/{number}"
-    )
+    url = f"local://local/demo-repo/pull/{number}"
+    assert await forge.find_open_pr_by_head(REPO, BRANCH, "main") == url
+    assert await forge.find_open_pr_by_head(REPO, BRANCH, "feature") is None
 
 
 @pytest.mark.parametrize("merge", [("merge", "-q", "--no-ff"), ("merge", "-q", "--ff-only")])
@@ -414,7 +415,7 @@ async def test_cli_job_runs_to_done_on_local_forge(cli_app):
     repair = f"contextproof/repair/pr-1-{head[:7]}"
     sha = await runtime.forge.get_ref_sha(notes, repair)
     assert (await runtime.forge.get_commit(notes, sha))[0] == (head,)
-    assert await runtime.forge.find_open_pr_by_head(notes, repair)
+    assert await runtime.forge.find_open_pr_by_head(notes, repair, "feature")
     assert await runtime.forge.get_status(notes, head, "contextproof/memory")
     print(await repo.git("log", "-1", "--format=%H %P", repair))
 
