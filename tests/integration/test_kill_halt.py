@@ -119,7 +119,7 @@ def halted_events(runtime, job_id: str) -> list:
     return [e for e in runtime.audit.events if e.type == "run.halted" and e.run_id == job_id]
 
 
-async def test_waiting_for_retry_run_halted_while_engaged(boot):
+async def test_engage_halts_retry_wait_run(boot):
     runtime = boot()
     job_id = await waiting_for_retry(boot, runtime)
 
@@ -171,7 +171,7 @@ async def test_crash_interrupted_run_killed_while_down_never_resumes(boot, stage
     await assert_stays_halted(second, job_id)
 
 
-async def test_restart_while_engaged_halts_started_runs_and_keeps_queued_ones(boot):
+async def test_engaged_startup_halts_interrupted_run(boot):
     first = boot()
     started = await crashed_in(boot, first, "REPORTING")
     queued = await enqueue(first, head_sha=OTHER_SHA, pr_number=8)
@@ -186,15 +186,21 @@ async def test_restart_while_engaged_halts_started_runs_and_keeps_queued_ones(bo
     assert second.forge.writes == writes
 
 
-async def test_run_started_after_a_release_is_not_halted(boot):
+async def test_queued_job_runs_after_release(boot):
+    """Never started, so never halted: queued before or during the kill (KSD section 3)."""
     runtime = boot()
-    job_id = await enqueue(runtime)
+    before = await enqueue(runtime)
     await runtime.killswitch.engage("stop", "operator")
+    during = await enqueue(runtime, head_sha=OTHER_SHA, pr_number=8)
+    assert not await runtime.worker.run_once()
+    assert await state_of(runtime, before) == await state_of(runtime, during) == RunState.QUEUED
+
     await runtime.killswitch.release("go", "operator")
+    assert await runtime.worker.run_once()
 
-    await runtime.worker.run_once()
-
-    assert await state_of(runtime, job_id) == RunState.DONE
+    assert await state_of(runtime, before) == RunState.DONE
+    assert await runtime.worker.run_once()
+    assert await state_of(runtime, during) == RunState.DONE
 
 
 async def interrupted_dispatch(boot, runtime, *, took_effect: bool):
