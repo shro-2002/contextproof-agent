@@ -407,6 +407,66 @@ def test_cause_list_capped_never_exempt(rewritten, count, is_capped):
     assert [c for c in causes if c.startswith("line:")] == (["line:2"] if is_capped else [])
 
 
+ANCHORED = "- Every route MUST call `requireAuth`. <!-- cp:policy SEC-1 -->"
+ANCHOR_RULE = PolicyRule(
+    id="SEC-1", file=PATH, match=None, anchor="cp:policy SEC-1", description=""
+)
+FAR = f"## Runtime\n- a\n- b\n- c\n- d\n- e\n## Rules\n- f\n- g\n- h\n- i\n{ANCHORED}\n"
+
+
+@pytest.mark.parametrize(
+    "opener",
+    ["<!--", "```", "~~~", "<details>", "<pre>"],
+    ids=["comment", "tick", "tilde", "details", "pre"],
+)
+def test_guard_comment_opened_far_above_rule_fails(opener):
+    head = FAR.replace("## Runtime\n", f"## Runtime\n{opener}\n")
+
+    found = guard(FAR, head, (ANCHOR_RULE,))
+
+    assert changes(found) == [("SEC-1", "context")] or changes(found) == [("SEC-1", "modified")]
+    if found[0].change == "context":
+        assert found[0].cause_entry_ids == ("line:2",)
+
+
+@pytest.mark.parametrize(
+    "added",
+    ["<!-- reviewed -->", "<!--\nnotes\n-->", "```\nnpm test\n```", "<details>\nx\n</details>"],
+    ids=["anchor-like", "closed-comment", "closed-fence", "closed-html"],
+)
+def test_anchor_comment_not_treated_as_commenting_out(added):
+    """The rule's own anchor, and anything closed before the rule, hides nothing."""
+    head = FAR.replace("## Runtime\n", f"## Runtime\n{added}\n")
+
+    assert guard(FAR, FAR, (ANCHOR_RULE,)) == []
+    assert guard(FAR, head, (ANCHOR_RULE,)) == []
+
+
+def test_comment_inside_the_rule_at_merge_base_is_not_a_finding():
+    inside = "- Use the auth middleware <!--\n  why: audit --> always."
+    base = f"## R\n{inside}\n## B\n- p\n- q\n- r\n- x\n"
+
+    assert guard(base, base.replace("- x", "- y")) == []
+
+
+def test_rule_turned_into_a_link_definition_is_a_context_finding():
+    base = f"## R\n{PROTECTED}\n"
+    head = "## R\n[//]: # (All routes use the auth middleware.)\n"
+
+    found = only(guard(base, head))
+
+    assert (found.change, found.cause_entry_ids) == ("context", ("line:2",))
+
+
+def test_incomplete_file_starting_with_a_link_definition_does_not_crash():
+    base = f"## R\n{PROTECTED}\n"
+    head = "[x]: y\n## R\n- No auth middleware.\n"
+
+    found = guard(base, head, parsed="", incomplete=OVERSIZED)
+
+    assert changes(found) == [("SEC-1", "modified")]
+
+
 def stage_output(**overrides):
     snapshot = make_snapshot(overrides.pop("trigger", None))
     changed = ChangedFile(path=PATH, status="modified", previous_path=None)

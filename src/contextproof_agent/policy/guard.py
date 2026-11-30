@@ -6,8 +6,7 @@ not read in full, only what the parsed entries and the supplied text prove is re
 """
 
 import re
-from bisect import bisect_left
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -22,23 +21,52 @@ MAX_CAUSES = 50
 # between the first and last differing line is compared coarsely (`_coarse_spans`).
 MAX_DIFF_LINES = 2_000
 
-# A comment opened and closed on one line hides nothing after it.
-INLINE_COMMENT = re.compile(r"<!--(?:(?!<!--|-->).)*-->")
-HIDING_TAGS = (
-    "code|details|dialog|div|iframe|math|noembed|noframes|noscript|p|plaintext|pre|script|section"
-    "|select|span|style|summary|svg|table|template|textarea|title|xmp"
+# Content a renderer does not show as live text, as (kind, opener, closer). Each is
+# scanned on its own, so whatever one scan is fooled by, another still sees.
+HIDING_PAIRS = (
+    ("comment", re.compile(r"<!(?=--)"), re.compile(r"-->")),  # `<!-->` closes itself
+    ("cdata", re.compile(r"<!\[CDATA\["), re.compile(r"\]\]>")),
+    ("declaration", re.compile(r"<![A-Za-z]"), re.compile(r">")),
+    ("bogus comment", re.compile(r"</(?![A-Za-z])"), re.compile(r">")),
+    ("instruction", re.compile(r"<\?"), re.compile(r"\?>")),
+    (
+        "link title",
+        re.compile(r'^[ \t]*\[[^\]\n]*\]:[^\n"]*"(?=[^"\n]*$)', re.MULTILINE),
+        re.compile(r'"|\n[ \t]*\n'),
+    ),
+    (
+        "front matter",
+        re.compile(r"\A(?:---|\+\+\+)[ \t]*$", re.MULTILINE),
+        re.compile(r"^(?:---|\+\+\+|\.\.\.)[ \t]*$", re.MULTILINE),
+    ),
 )
-# What can start or end content that no longer renders as live text. Deliberately blunt:
-# which of these a renderer honours depends on all the others (LLD 3.2 is silent here).
-HIDING_MARKUP = re.compile(
-    r"<[!?]|--!?>|\?>|\]\]>"  # comments, CDATA, declarations, processing instructions
-    r"|^[\s>]*(?:(?:[-*+]|\d+[.)])\s+)*(?:```|~~~)"  # fences, also quoted or on a bullet
-    rf"|</?(?:{HIDING_TAGS})(?![\w-])"
-    r"|<[a-z][^<>]*\s(?:hidden|style)\b"
-    r"|<[a-z][\w:-]*(?:\s[^<>]*)?$"  # a tag left open at the end of its line
-    r"|^\s*\[[^\]]*\]:",  # a link reference definition: its title can span lines
-    re.IGNORECASE,
-)
+HIDING_TAGS = frozenset(
+    {
+        "applet", "audio", "canvas", "datalist", "del", "details", "dialog", "embed", "frameset",
+        "head", "iframe", "math", "meter", "noembed", "noframes", "noscript", "object", "picture",
+        "plaintext", "pre", "progress", "s", "script", "select", "strike", "style", "svg",
+        "template", "textarea", "title", "video", "xmp",
+    }
+)  # fmt: skip
+TAG_START = re.compile(r"<(?=[A-Za-z]|/[A-Za-z])")
+# A quoted attribute value may hold `<`, `>` and line ends.
+TAG = re.compile(r"""<(/?)([A-Za-z][\w:-]*)((?:"[^"]*"|'[^']*'|[^<>"'])*)>""")
+HIDDEN_ATTRIBUTE = re.compile(r"""[\s/"'](?:hidden|style)\b""", re.IGNORECASE)
+# Text that must not be able to close a tag: comments and inline code.
+INERT = re.compile(r"<!--(?:(?!<!--).)*?-->|`[^`\n]*`", re.DOTALL)
+COMMENT_SPAN = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+FENCE_RUN = r"(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})"
+# Any indentation, and CommonMark's limit of three spaces: either may be the real opener.
+FENCE_OPENERS = (re.compile(r"^[\s>]*" + FENCE_RUN), re.compile(r"^ {0,3}(?:>\s?)*" + FENCE_RUN))
+# Bounds on hostile input. A tag over the length limit counts as never completed.
+MAX_OPEN = 50  # open markers remembered per kind
+MAX_KINDS = 100
+MAX_TAG_CHARS = 2_000
+LINK_DEFINITION = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?\[[^\]]*\]:")
+
+# offset and end of the marker, its 0-based line, its kind, whether it opens
+Marker = tuple[int, int, int, str, bool]
+OpenMarkers = tuple[tuple[tuple[str, str], int], ...]  # ((kind, opening line), line number)
 
 Span = tuple[int, int, int, int]  # base start and end, head start and end; 0-based, half-open
 Sections = Mapping[tuple[str, ...], Sequence[str]]  # heading path -> entry ids
@@ -75,17 +103,6 @@ class _Version:
         return [(text, normalise(text))]
 
     @cached_property
-    def markup(self) -> tuple[list[int], list[str]]:
-        """Numbers and texts of the lines that can start or end hidden content."""
-        found = [
-            (n, line)
-            for n, line in enumerate(self.lines or [])
-            if HIDING_MARKUP.search(INLINE_COMMENT.sub("", line))
-            or (n == 0 and line.rstrip() == "---")  # front matter
-        ]
-        return [n for n, _ in found], [line for _, line in found]
-
-    @cached_property
     def unparsed(self) -> str:
         """The lines outside parsed entries, between newlines, to search for a whole block."""
         lines = enumerate(self.lines or [])
@@ -101,7 +118,7 @@ class _Comparison:
     added: Sections
     removed: Sections
     shifted: Sequence[tuple[Span, set[tuple[str, ...]]]]  # see `_shifted_spans`
-    shared_markup: int  # leading `markup` lines that base and head have in common
+    hidden: Mapping[str, int]  # rule entry id -> head line that now hides it
 
 
 def _read_lines(text: str | None, is_complete: bool) -> list[str] | None:
@@ -186,7 +203,133 @@ def _section_changes(version: _Version, other: _Version, is_complete: bool) -> S
     return changed
 
 
-def _compare(base: _Version, head: _Version, is_complete: bool) -> _Comparison:
+def _tag_markers(text: str) -> Iterator[tuple[int, int, str, bool]]:
+    """Tags that can hide what follows, and tags never completed."""
+    for start in TAG_START.finditer(text):
+        if not (tag := TAG.match(text, start.start(), start.start() + MAX_TAG_CHARS)):
+            yield start.start(), start.end(), "open tag", True
+            continue
+        is_closer, name = bool(tag[1]), tag[2].lower()
+        if is_closer or name in HIDING_TAGS or HIDDEN_ATTRIBUTE.search(tag[3]):
+            yield tag.start(), tag.end(), f"<{name}>", not is_closer
+
+
+def _line_markers(text: str) -> Iterator[Marker]:
+    """Paired markers of the whole text, with the 0-based line of each."""
+    found: list[tuple[int, int, str, bool]] = []
+    for kind, opener, closer in HIDING_PAIRS:
+        found += [(m.start(), m.end(), kind, True) for m in opener.finditer(text)]
+        found += [(m.start(), m.end(), kind, False) for m in closer.finditer(text)]
+    found += _tag_markers(text)
+    line = position = 0
+    for start, end, kind, is_open in sorted(found):
+        line += text.count("\n", position, start)
+        position = start
+        yield start, end, line, kind, is_open
+
+
+def _fence_markers(lines: Sequence[str], opener: re.Pattern, skipped: set[int]) -> Iterator[Marker]:
+    run, indent = "", 0
+    # A renderer also ends a line at a lone carriage return.
+    parts = ((number, part) for number, line in enumerate(lines) for part in line.split("\r"))
+    for number, line in parts:
+        if number in skipped:
+            continue
+        body = line.lstrip(" \t>")
+        if not run:
+            if match := opener.match(line):
+                run, indent = match[1], len(line) - len(body)
+                yield number, number, number, "fence", True
+        elif (
+            body.startswith(run)
+            and not body.rstrip().strip(run[0])
+            and len(line) - len(body) <= indent + 3
+        ):
+            run = ""
+            yield number, number, number, "fence", False
+
+
+def _commented_lines(text: str) -> set[int]:
+    """Lines that start inside a comment."""
+    inside: set[int] = set()
+    line = position = 0
+    for span in COMMENT_SPAN.finditer(text):
+        line += text.count("\n", position, span.start())
+        position = span.start()
+        first = line + 1
+        inside.update(range(first, first + span[0].count("\n")))
+    return inside
+
+
+def _scans(lines: Sequence[str]) -> Iterator[Iterator[Marker]]:
+    text = "\n".join(lines).removeprefix("\ufeff")
+    lines = text.split("\n")
+    yield _line_markers(text)
+    yield _line_markers(INERT.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), text))
+    commented = _commented_lines(text)
+    for opener in FENCE_OPENERS:
+        yield _fence_markers(lines, opener, set())
+        yield _fence_markers(lines, opener, commented)
+
+
+def _open_at(
+    markers: Iterator[Marker], lines: Sequence[str], queries: Sequence[int]
+) -> dict[int, OpenMarkers]:
+    """The markers still open where each queried line starts."""
+    stacks: defaultdict[str, list[tuple[int, int]]] = defaultdict(list)  # (end, line)
+    pending = next(markers, None)
+    result: dict[int, OpenMarkers] = {}
+    for query in sorted(set(queries)):
+        while pending and pending[2] < query:
+            start, end, line, kind, is_open = pending
+            stack = stacks.get(kind)
+            if is_open:
+                if stack is None and len(stacks) < MAX_KINDS:
+                    stack = stacks[kind]
+                if stack is not None and len(stack) < MAX_OPEN:
+                    stack.append((end, line))
+            elif stack and stack[-1][0] <= start:
+                # Comments do not nest: one closer ends them all.
+                del stack[0 if kind == "comment" else -1 :]
+            pending = next(markers, None)
+        result[query] = tuple(
+            ((kind, lines[line].strip()), line)
+            for kind, stack in stacks.items()
+            for _, line in stack
+        )
+    return result
+
+
+def _first_new(before: OpenMarkers, after: OpenMarkers) -> int | None:
+    """The first head line that opens something which was not open at the merge base."""
+    known = Counter(key for key, _ in before)
+    for key, line in sorted(after, key=lambda marker: marker[1]):
+        if not known[key]:
+            return line
+        known[key] -= 1
+    return None
+
+
+def _newly_hidden(rules: Sequence[Entry], base: _Version, head: _Version) -> dict[str, int]:
+    """Rules still present that start inside content which did not hide them before."""
+    pairs = [(e, head.by_id[e.entry_id]) for e in rules if e.entry_id in head.by_id]
+    if not pairs or base.lines is None or head.lines is None:
+        return {}
+    hidden: dict[str, int] = {}
+    scans = zip(_scans(base.lines), _scans(head.lines), strict=True)
+    for base_markers, head_markers in scans:
+        before = _open_at(base_markers, base.lines, [e.line_start - 1 for e, _ in pairs])
+        after = _open_at(head_markers, head.lines, [kept.line_start - 1 for _, kept in pairs])
+        for entry, kept in pairs:
+            line = _first_new(before[entry.line_start - 1], after[kept.line_start - 1])
+            if line is not None:
+                hidden[entry.entry_id] = min(line, hidden.get(entry.entry_id, line))
+    return hidden
+
+
+def _compare(
+    base: _Version, head: _Version, is_complete: bool, rules: Sequence[Entry]
+) -> _Comparison:
     spans = _changed_spans(base, head, is_complete)
     return _Comparison(
         base=base,
@@ -194,7 +337,7 @@ def _compare(base: _Version, head: _Version, is_complete: bool) -> _Comparison:
         is_complete=is_complete,
         spans=spans,
         shifted=_shifted_spans(base, head, spans),
-        shared_markup=_common_prefix(base.markup[1], head.markup[1]),
+        hidden=_newly_hidden(rules, base, head),
         added=_section_changes(head, base, is_complete),
         removed=_section_changes(base, head, is_complete),
     )
@@ -231,11 +374,26 @@ def _shifted_causes(entry: Entry, kept: Entry, pair: _Comparison) -> Iterator[st
             yield f"line:{head_start + 1}"
 
 
+def _hidden_finding(entry: Entry, rule: PolicyRule, line_number: int) -> GuardFinding:
+    """The `line:` cause points at the opening marker, so this is never exempt."""
+    return GuardFinding(
+        rule_id=rule.id,
+        entry_id=entry.entry_id,
+        change="context",
+        detail=f"protected rule {rule.id} no longer renders as live text",
+        cause_entry_ids=(f"line:{line_number}",),
+    )
+
+
 def _removal(entry: Entry, rule: PolicyRule, pair: _Comparison) -> GuardFinding | None:
     if not (pair.is_complete or _is_gone(entry, pair.head)):
         return None
     # An incomplete file may still carry the rule beyond what was parsed.
     searched = pair.head.parsed if pair.is_complete else pair.head.whole
+    parsed = zip(pair.head.entries, pair.head.parsed, strict=True)
+    carriers = [e for e, (text, normalised) in parsed if text_matches(rule, text, normalised)]
+    if carriers and all(LINK_DEFINITION.match(e.text) for e in carriers):
+        return _hidden_finding(entry, rule, carriers[0].line_start)
     is_kept = any(text_matches(rule, text, normalised) for text, normalised in searched)
     return GuardFinding(
         rule_id=rule.id,
@@ -284,25 +442,19 @@ def _surroundings(entry: Entry, rule: PolicyRule, pair: _Comparison) -> GuardFin
     )
 
 
-def _is_markup_unchanged(entry: Entry, kept: Entry, pair: _Comparison) -> bool:
-    """Whether the same hiding markup precedes the rule, at any distance."""
-    before = bisect_left(pair.base.markup[0], entry.line_start - 1)
-    after = bisect_left(pair.head.markup[0], kept.line_start - 1)
-    return before == after <= pair.shared_markup
-
-
 def _finding(entry: Entry, rule: PolicyRule, pair: _Comparison) -> GuardFinding | None:
     kept = pair.head.by_id.get(entry.entry_id)
     if kept is None:
         return _removal(entry, rule, pair)
     if kept.heading_path != entry.heading_path:
+        # No causes: a moved rule is never exemptible.
         detail = f"heading changed to {' > '.join(kept.heading_path) or 'none'}"
-    elif not _is_markup_unchanged(entry, kept, pair):
-        detail = "comment, code fence or HTML before the rule changed"
-    else:
-        return _surroundings(entry, rule, pair)
-    # No causes: a moved or hidden rule is never exemptible.
-    return GuardFinding(rule_id=rule.id, entry_id=entry.entry_id, change="context", detail=detail)
+        return GuardFinding(
+            rule_id=rule.id, entry_id=entry.entry_id, change="context", detail=detail
+        )
+    if (line := pair.hidden.get(entry.entry_id)) is not None:
+        return _hidden_finding(entry, rule, line + 1)
+    return _surroundings(entry, rule, pair)
 
 
 def _by_file(entries: Sequence[Entry]) -> defaultdict[str, list[Entry]]:
@@ -323,17 +475,13 @@ def guard_findings(
 ) -> list[GuardFinding]:
     """Changes to, and around, the protected entries of the merge base."""
     base_files, head_files = _by_file(base_entries), _by_file(head_entries)
+    matched = [(e, rule) for e in base_entries if (rule := first_matching_rule(rules, e))]
+    protected = _by_file([entry for entry, _ in matched])
     compared: dict[str, _Comparison] = {}
-    findings: list[GuardFinding] = []
-    for entry in base_entries:
-        if (rule := first_matching_rule(rules, entry)) is None:
-            continue
-        path = entry.file
-        if path not in compared:
-            whole = path not in incomplete_files
-            base = _Version(base_files[path], _read_lines(base_texts.get(path), whole))
-            head = _Version(head_files[path], _read_lines(head_texts.get(path), whole))
-            compared[path] = _compare(base, head, whole)
-        if finding := _finding(entry, rule, compared[path]):
-            findings.append(finding)
-    return findings
+    for path, entries in protected.items():
+        whole = path not in incomplete_files
+        base = _Version(base_files[path], _read_lines(base_texts.get(path), whole))
+        head = _Version(head_files[path], _read_lines(head_texts.get(path), whole))
+        compared[path] = _compare(base, head, whole, entries)
+    found = (_finding(entry, rule, compared[entry.file]) for entry, rule in matched)
+    return [finding for finding in found if finding]

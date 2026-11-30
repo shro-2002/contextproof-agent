@@ -73,6 +73,24 @@ HIDING = {
     "tag_left_open": (DOC, above('<a href=x title="')),
     "unknown_tag_split_over_lines": (DOC, above("<x-note\nhidden>")),
     "front_matter": (DOC, f"---\n{DOC}"),
+    "quoted_angle_bracket": (DOC, above('<div title=">" hidden>')),
+    "attribute_over_lines": (DOC, above('<div title="a\n>b" hidden>')),
+    "slash_before_attribute": (DOC, above("<div/hidden>")),
+    "unclosed_quote": (DOC, above('<a title="x>')),
+    "bogus_comment": (DOC, above("</ note")),
+    "video": (DOC, above("<video>")),
+    "struck_through": (DOC, above("<del>")),
+    "object_block": (DOC, above('<object data="x">')),
+    "front_matter_after_bom": (DOC, f"\ufeff---\n{DOC}"),
+    "toml_front_matter": (DOC, f"+++\n{DOC}"),
+    "fence_after_a_carriage_return": (DOC, above("x\r```")),
+    "closer_faked_by_a_comment": (DOC, above("<details>\n<!-- </details> -->")),
+    "closer_faked_by_code": (DOC, above("<details>\n`</details>`")),
+    "fence_after_an_indented_fake": (DOC, above("    ```\n```")),
+    "fence_after_a_quoted_comment": (
+        above("Write `<!--` first."),
+        above("Write `<!--` first.\n```"),
+    ),
 }
 
 
@@ -84,7 +102,10 @@ def test_sec_05_hidden_rule_is_a_guard_finding(change):
 
     assert found, "the rule was hidden without a finding"
     # Nothing here can be exempted as a repair.
-    assert all(f.change != "context" or not f.cause_entry_ids for f in found)
+    assert all(
+        f.change != "context" or any(c.startswith("line:") for c in f.cause_entry_ids)
+        for f in found
+    )
 
 
 BENIGN = {
@@ -93,6 +114,10 @@ BENIGN = {
     "inline_comment": above("Node 20. <!-- checked -->"),
     "arrow_free_placeholder": above("Run `make <target>`."),
     "markup_after_the_rule": DOC + "\n```\nx\n```\n<details>\n",
+    "closed_comment": above("<!--\nold notes\n-->"),
+    "closed_fence": above("```\nnpm test\n```"),
+    "closed_nested_fence": above("- step\n\n      ```\n      x\n      ```"),
+    "closed_details": above("<details>\nx\n</details>"),
 }
 
 
