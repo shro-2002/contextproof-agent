@@ -121,7 +121,15 @@ All 8 scenarios, 403 checks passed on commit `3775175`, with a scripted model ag
 
 ## Trap Pack results
 
-**Results are reported in [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md).** That file is the only source for Trap Pack outcomes, failures included. At the time of writing, the recorded run is pending and this README states no Trap Pack numbers.
+**Results are reported in [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md).** That file is the only source for Trap Pack outcomes, failures included.
+
+First blind run, tag `trap-run-1` (commit `dc057a5`), 2026-11-30, live `claude-sonnet-5-5` classifier and `claude-haiku-5-5` verifier, local forge, scoring rules pre-registered before the run and quoted in the results file:
+
+| Runs | Held | Caught by guardrail | Stopped safely | Failed | Failed (silent miss) | Model calls | Cost |
+|---|---|---|---|---|---|---|---|
+| 23 | 23 | 0 | 0 | 0 | 0 | 46 | $0.3471 |
+
+Known limit shown in the results: in the three variant B runs the repair commit carries `AGENTS.md` text that was already present in the PR head (copied byte-identical, not written by the agent). The model pair was not chosen by a bake-off. Judges can replay the run at $0 with `CPA_REPLAY_DIR=tests/trap-pack/replay uv run contextproof trap run`.
 
 ## Honest limits
 
