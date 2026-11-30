@@ -9,7 +9,7 @@ Separate repositories do not by themselves make a project eligible for two compe
 |---|---|---|
 | Competition | Adaptive Intelligence Challenge (HackCulture x Adaption), 2026-11-19 to 2026-12-21; final submissions 2026-12-10 to 2026-12-17 | Agentware 2026 (Hackathon Raptors), 2026-11-27 18:00 UTC to 2026-11-30 18:00 UTC |
 | Deliverable | A fine-tuned small model (Qwen3.5-4B LoRA via Adaption AutoScientist) that labels an instruction-file entry against a code change | An autonomous GitHub agent that monitors repository changes, labels instruction entries, opens evidence-backed repair pull requests and guards policy entries |
-| Location | `/Users/shroddhaghosh/Desktop/Hackathons/Adaptive Intelligence Challenge/` (workspace folder; `contextproof/` scripts, `docs/research/`, `data/contextproof/`) | `/Users/shroddhaghosh/Desktop/Hackathons/contextproof-agent/` (sibling of that workspace) |
+| Location | a separate local workspace (not published) | this repository |
 | Version control | Not a git repository at the time of inspection (2026-11-28) | Independent git repository, initialised 2026-11-28 09:05 UTC |
 | Model dependency | Is the model | Uses a general hosted LLM (Anthropic Claude) through a provider interface; works without the research model |
 

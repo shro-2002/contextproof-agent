@@ -91,7 +91,7 @@ Permission rationale: [docs/security/PERMISSION_MODEL.md](docs/security/PERMISSI
 | Live, local forge, three demo PRs | $0.0479 measured | `ANTHROPIC_API_KEY` |
 | Live GitHub, three sandbox PRs | $0.0469 measured, 6 model calls | `ANTHROPIC_API_KEY`, fine-grained GitHub token |
 
-Live spend is capped in code: `CPA_MAX_RUN_COST_USD` (default $1.00 per run) and `CPA_MAX_DAILY_COST_USD` (default $5.00 per day). A model call that would exceed a cap is not made; the run degrades to deterministic checks and says so. `uv run contextproof spend` prints cumulative live spend. Total live spend for this project so far is about $0.26 of the owner-approved $20 cap.
+Live spend is capped in code: `CPA_MAX_RUN_COST_USD` (default $1.00 per run) and `CPA_MAX_DAILY_COST_USD` (default $5.00 per day). A model call that would exceed a cap is not made; the run degrades to deterministic checks and says so. `uv run contextproof spend` prints cumulative live spend. Total live spend for this project so far is about $0.61 by the spend ledger ($0.47 actually billed; the rest are worst-case holds from two failed probe calls), of the owner-approved $20 cap.
 
 ## Evidence
 
@@ -117,7 +117,7 @@ Same three demo PRs against the local forge, same models: same three outcomes; t
 
 ### Acceptance harness (Gate V1)
 
-All 8 scenarios, 403 checks passed on commit `3775175`, with a scripted model against the local forge.
+All 8 scenarios, 403 checks passed on commit `3775175`, with a scripted model against the local forge. The harness and its output are not committed in this repository, so treat this line as the team's report rather than reproducible evidence.
 
 ## Trap Pack results
 

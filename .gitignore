@@ -14,3 +14,5 @@ traces/run_*.jsonl
 
 # Built by `contextproof demo init`; a git repository of its own.
 examples/demo-repo/
+.env.*
+!.env.example

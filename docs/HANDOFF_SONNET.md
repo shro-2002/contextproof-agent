@@ -9,7 +9,7 @@ Implement one work package at a time, exactly as specified in `docs/planning/pac
 ## Setup
 
 ```bash
-cd /Users/shroddhaghosh/Desktop/Hackathons/contextproof-agent
+cd contextproof-agent
 uv sync          # after WP-01
 ```
 

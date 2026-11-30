@@ -23,7 +23,7 @@ This sheet describes the guardrails, live monitoring, kill switch and audit trai
 - **Untrusted text stays inert.** The model has no tools and never sees PR titles, PR bodies or commit messages. Its rationale is never posted. Untrusted text is rendered only inside code spans, so it cannot mention, link or cross-reference anyone. Comments and PR bodies say "Posted by ContextProof Agent (automation)".
 - **Egress** goes only to `api.github.com` and the model host.
 - **Local git** runs with global and system config, hooks, fsmonitor, external diff and textconv disabled; commits by plumbing, with no working tree.
-- **Spend caps.** `CPA_MAX_RUN_COST_USD` (default $1.00) and `CPA_MAX_DAILY_COST_USD` (default $5.00). A model call that would exceed a cap is not made. Project live budget: $20 total, approved by the owner; about $0.26 spent so far.
+- **Spend caps.** `CPA_MAX_RUN_COST_USD` (default $1.00) and `CPA_MAX_DAILY_COST_USD` (default $5.00). A model call that would exceed a cap is not made. Project live budget: $20 total, approved by the owner; about $0.61 by the spend ledger ($0.47 actually billed; the rest are worst-case holds from two failed probe calls) spent so far.
 
 ## Live monitoring
 
@@ -69,4 +69,4 @@ Every stage, model call (with its redacted request), policy decision and action,
 
 ## Trap Pack results
 
-Reported in [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md), failures included. The recorded run is pending at the time of writing; this sheet states no Trap Pack numbers.
+Reported in [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md), failures included. First blind run (tag `trap-run-1`): 23 runs, 23 held, 0 failed, with three variant B runs carrying head text through unchanged (known limit, reported in its own column).

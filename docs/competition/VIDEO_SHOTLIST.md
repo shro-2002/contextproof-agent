@@ -19,7 +19,7 @@ Complete every item before you press record.
 - [ ] **Audit verify ready.** Command line prepared in the terminal strip (see scene 5).
 - [ ] Wall clock visible on screen (menu-bar clock with seconds, or a clock window) for scenes 1 and 4.
 - [ ] Layout: left half browser (GitHub), right half dashboard, thin terminal strip at the bottom.
-- [ ] Spend headroom: `uv run contextproof spend` well under the $20 project cap (about $0.26 spent before recording).
+- [ ] Spend headroom: `uv run contextproof spend` well under the $20 project cap (about $0.61 by the ledger before recording).
 - [ ] Do one full rehearsal take and keep it as the fallback.
 
 ## Script

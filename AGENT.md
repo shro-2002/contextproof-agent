@@ -69,4 +69,4 @@ Python 3.12 or later, git and uv. No keys for the judge path (`uv run contextpro
 
 ## Relationship disclosure
 
-The label taxonomy and some evaluation lessons come from the same author's separate research project for the Adaptive Intelligence Challenge (Adaption). No code or data is shared; all code here was written after Agentware kickoff. The organisers confirmed eligibility on 2026-11-28. We do not enter the Adaption partner challenge. Details: [docs/competition/PROJECT_RELATIONSHIP.md](docs/competition/PROJECT_RELATIONSHIP.md).
+The label taxonomy and some evaluation lessons come from the same author's separate research project for the Adaptive Intelligence Challenge (Adaption). No code or data is shared; all code here was written after Agentware kickoff. The owner asked the organisers on 2026-11-28 and was told the project is eligible if built in the 72-hour window (message not archived in this repository). We do not enter the Adaption partner challenge. Details: [docs/competition/PROJECT_RELATIONSHIP.md](docs/competition/PROJECT_RELATIONSHIP.md).
