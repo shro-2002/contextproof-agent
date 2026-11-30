@@ -95,7 +95,7 @@ async def test_fusion_table_exhaustive(
 
 
 @pytest.mark.parametrize("label", list(Label))
-async def test_cited_evidence_missing_for_unknown_and_foreign_ids(label):
+async def test_fusion_rejects_foreign_evidence_citation(label):
     ctx = await world()
     target, other = entry(ctx, "before committing"), entry(ctx, "Read")
     foreign = rows_of(ctx, other)[0].evidence_id
