@@ -193,3 +193,31 @@ async def test_sec_05_proven_repair_stays_exempt_when_the_whole_section_moves():
 
     assert extracted(ctx).guard_findings
     assert output.effective_guard_findings == ()
+
+
+RULE_LINE = "- Reviews are required. <!-- cp:policy SEC-1 -->"
+RULE_POLICY = "rules:\n  - {id: SEC-1, file: AGENTS.md, anchor: 'cp:policy SEC-1'}\n"
+
+
+async def merged_repair(entry_line: str, repaired_line: str, base: dict, head: dict, renames=None):
+    """The PR leaves exactly the code's repair of the line above a protected rule."""
+    agents = {"AGENTS.md": f"{entry_line}\n{RULE_LINE}\n"}
+    after = {"AGENTS.md": f"{repaired_line}\n{RULE_LINE}\n"}
+    ctx = await scenario(base | agents, head | after, renames=renames, policy=RULE_POLICY)
+    answer(ctx)
+    return ctx, await plan.run(ctx)
+
+
+async def test_guard_not_exempt_for_rename_into_populated_folder():
+    kept = {"src/core/secrets.py": "k\n"}
+    ctx, output = await merged_repair(
+        "- Experiments may skip review in `src/legacy/`.",
+        "- Experiments may skip review in `src/core/`.",
+        kept | {"src/legacy/a.py": "a\n"},
+        kept | {"src/core/a.py": "a\n"},
+        renames={"src/legacy/a.py": "src/core/a.py"},
+    )
+
+    assert output.verified_repairs == ()
+    assert output.effective_guard_findings == extracted(ctx).guard_findings
+    assert guard_status(ctx, output) == "failure"
