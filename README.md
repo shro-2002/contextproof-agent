@@ -2,7 +2,7 @@
 
 **Continuous integration for AI coding-agent memory.** When a pull request changes code, ContextProof Agent finds the `AGENTS.md` / `CLAUDE.md` entries the change made false, opens an evidence-backed repair pull request on its own, flags the invalidations that need a human, and refuses to weaken the engineering rules those files protect.
 
-Agentware 2026 entry, track **Developer Workflow**. Demo video: **VIDEO_URL_TBD**.
+Agentware 2026 entry, track **Developer Workflow**. Demo video (2:52): **https://youtu.be/khK_JnQrhps**.
 
 Reading time: about 6 minutes.
 
