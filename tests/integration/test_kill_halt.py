@@ -198,9 +198,11 @@ async def test_queued_job_runs_after_release(boot):
     await runtime.killswitch.release("go", "operator")
     assert await runtime.worker.run_once()
 
-    assert await state_of(runtime, before) == RunState.DONE
+    # Jobs created in the same millisecond run in either order; one per pass.
+    states = {await state_of(runtime, before), await state_of(runtime, during)}
+    assert states == {RunState.DONE, RunState.QUEUED}
     assert await runtime.worker.run_once()
-    assert await state_of(runtime, during) == RunState.DONE
+    assert await state_of(runtime, before) == await state_of(runtime, during) == RunState.DONE
 
 
 async def interrupted_dispatch(boot, runtime, *, took_effect: bool):
