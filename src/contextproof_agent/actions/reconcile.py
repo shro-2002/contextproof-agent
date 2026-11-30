@@ -102,7 +102,8 @@ async def _find_branch(forge: ForgePort, repo: RepoRef, row: ActionRow) -> Found
 
 
 async def _find_pull_request(forge: ForgePort, repo: RepoRef, row: ActionRow) -> Found | None:
-    url = await forge.find_open_pr_by_head(repo, str(row.params["head"]))
+    head, base = str(row.params["head"]), str(row.params["base"])
+    url = await forge.find_open_pr_by_head(repo, head, base)
     return Found(url, f"pull request {url}") if url else None
 
 
