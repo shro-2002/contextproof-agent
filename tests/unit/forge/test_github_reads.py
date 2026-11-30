@@ -40,6 +40,7 @@ MARKER = "<!-- contextproof:summary -->"
 AGENT = {"id": 4001, "login": "contextproof-agent"}
 OTHER = {"id": 4002, "login": "someone"}
 REPAIR_PREFIX = "contextproof/repair/pr-7-"
+BASE = "feature/rename-script"
 SYMLINK = "120000"
 SUBMODULE = "160000"
 POLICY = (
@@ -574,13 +575,13 @@ async def test_github_find_open_pr_by_head_same_repo_exact_branch():
     hub = Hub()
     hub.route("GET", "/pulls", fixture("pulls_open.json"))
     forge = make_forge(hub)
-    url = await forge.find_open_pr_by_head(REPO, "contextproof/repair/pr-7-abcdef0")
+    url = await forge.find_open_pr_by_head(REPO, "contextproof/repair/pr-7-abcdef0", BASE)
     assert url == "https://github.com/octo/sandbox/pull/23"
     assert listing(hub).url.params["head"] == "octo:contextproof/repair/pr-7-abcdef0"
     assert listing(hub).url.params["state"] == "open"
     for foreign in ("contextproof/repair/pr-7-1234567", "contextproof/repair/pr-7-0000000"):
-        assert await forge.find_open_pr_by_head(REPO, foreign) is None
-    assert await forge.find_open_pr_by_head(REPO, "contextproof/repair/pr-7-abc") is None
+        assert await forge.find_open_pr_by_head(REPO, foreign, BASE) is None
+    assert await forge.find_open_pr_by_head(REPO, "contextproof/repair/pr-7-abc", BASE) is None
 
 
 async def test_github_repository_names_compare_without_case():
@@ -588,7 +589,7 @@ async def test_github_repository_names_compare_without_case():
     pull = fixture("pulls_open.json")[2]
     pull["head"]["repo"]["full_name"] = "Octo/Sandbox"
     hub.route("GET", "/pulls", [pull])
-    url = await make_forge(hub).find_open_pr_by_head(REPO, pull["head"]["ref"])
+    url = await make_forge(hub).find_open_pr_by_head(REPO, pull["head"]["ref"], BASE)
     assert url == pull["html_url"]
 
 
@@ -667,11 +668,11 @@ async def test_find_open_pr_by_head_requires_agent_author(author):
     branch = match["head"]["ref"]
     hub = Hub()
     hub.route("GET", "/pulls", [match | {"user": author}])
-    assert await make_forge(hub).find_open_pr_by_head(REPO, branch) is None
+    assert await make_forge(hub).find_open_pr_by_head(REPO, branch, BASE) is None
 
     own = match | {"html_url": "https://github.com/octo/sandbox/pull/30"}
     hub.route("GET", "/pulls", [match | {"user": author}, own])
-    assert await make_forge(hub).find_open_pr_by_head(REPO, branch) == own["html_url"]
+    assert await make_forge(hub).find_open_pr_by_head(REPO, branch, BASE) == own["html_url"]
 
 
 async def test_find_open_pr_by_head_requires_planned_base():
@@ -682,10 +683,10 @@ async def test_find_open_pr_by_head_requires_planned_base():
     hub = Hub()
     hub.route("GET", "/pulls", [elsewhere])
     forge = make_forge(hub)
-    assert await forge.find_open_pr_by_head(REPO, branch, base=base) is None
+    assert await forge.find_open_pr_by_head(REPO, branch, base) is None
 
     hub.route("GET", "/pulls", [elsewhere, match])
-    assert await forge.find_open_pr_by_head(REPO, branch, base=base) == match["html_url"]
+    assert await forge.find_open_pr_by_head(REPO, branch, base) == match["html_url"]
 
 
 async def test_get_user_called_once_per_process():
@@ -697,7 +698,7 @@ async def test_get_user_called_once_per_process():
     await asyncio.gather(
         forge.find_comment_by_marker(REPO, 7, MARKER),
         forge.find_open_prs_by_head_prefix(REPO, REPAIR_PREFIX),
-        forge.find_open_pr_by_head(REPO, "contextproof/repair/pr-7-abcdef0"),
+        forge.find_open_pr_by_head(REPO, "contextproof/repair/pr-7-abcdef0", BASE),
     )
     await forge.find_comment_by_marker(REPO, 7, MARKER)
     identity = [r for r in hub.requests if r.url.path.endswith("/user")]

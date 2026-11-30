@@ -508,14 +508,11 @@ class GitHubForge:
             if is_local and _is_authored_by(pull, agent):
                 yield pull
 
-    async def find_open_pr_by_head(
-        self, repo: RepoRef, head_branch: str, *, base: str | None = None
-    ) -> str | None:
-        """`base`, when given, is the planned base branch the pull request must target."""
+    async def find_open_pr_by_head(self, repo: RepoRef, head_branch: str, base: str) -> str | None:
         # GitHub ignores a head filter it cannot parse, so each result is checked again.
         head = {"head": f"{repo.owner}:{head_branch}"}
         async for pull in self._agent_pulls(repo, head):
-            if pull.head.ref == head_branch and base in (None, pull.base.ref):
+            if (pull.head.ref, pull.base.ref) == (head_branch, base):
                 return pull.html_url
         return None
 
