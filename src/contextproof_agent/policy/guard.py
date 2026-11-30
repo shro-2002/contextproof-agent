@@ -11,6 +11,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from functools import cached_property
+from itertools import accumulate
 
 from contextproof_agent.domain.models import Entry, GuardFinding, PolicyRule
 from contextproof_agent.policy.registry import first_matching_rule, normalise, text_matches
@@ -52,15 +53,14 @@ TAG_START = re.compile(r"<(?=[A-Za-z]|/[A-Za-z])")
 # A quoted attribute value may hold `<`, `>` and line ends.
 TAG = re.compile(r"""<(/?)([A-Za-z][\w:-]*)((?:"[^"]*"|'[^']*'|[^<>"'])*)>""")
 HIDDEN_ATTRIBUTE = re.compile(r"""[\s/"'](?:hidden|style)\b""", re.IGNORECASE)
-# Text that must not be able to close a tag: comments, inline code, attribute values and
-# the content of elements whose text is not markup.
-INERT = re.compile(
-    r"""<!--(?:(?!<!--).)*?-->|`[^`\n]*`|=\s*"[^"<]*(?:<(?!!--)[^"<]*)*"|=\s*'[^'\n]*'""",
-    re.DOTALL,
-)
+# Comments and inline code, blanked for one scan so that their markers do not count.
+INERT = re.compile(r"<!--(?:(?!<!--).)*?-->|`[^`\n]*`", re.DOTALL)
+# The content of elements whose text is not markup; names must match exactly.
 RAW_TEXT = re.compile(
-    r"(<(script|style|textarea|title|xmp)\b[^<>]*>)((?:(?!</\2).)*)", re.DOTALL | re.IGNORECASE
+    r"<(script|style|textarea|title|xmp)(?![\w:-])[^<>]*>((?:(?!</\1(?![\w:-])).)*)",
+    re.DOTALL | re.IGNORECASE,
 )
+QUOTED = re.compile(r""" "[^"]*"|'[^']*' """.strip())
 COMMENT_SPAN = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 FENCE_RUN = r"(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})"
 # Any indentation, and CommonMark's limit of three spaces: either may be the real opener.
@@ -212,9 +212,9 @@ def _section_changes(version: _Version, other: _Version, is_complete: bool) -> S
 
 def _tag_markers(text: str) -> Iterator[tuple[int, int, str, bool]]:
     """Tags that can hide what follows, and tags never completed."""
-    for start in TAG_START.finditer(text):
-        if not (tag := TAG.match(text, start.start(), start.start() + MAX_TAG_CHARS)):
-            yield start.start(), start.end(), "open tag", True
+    for position, tag in _tags(text):
+        if not tag:
+            yield position, position + 1, "open tag", True
             continue
         is_closer, name = bool(tag[1]), tag[2].lower()
         if "\n" in tag[0]:  # whatever it is, the lines it spans are inside it
@@ -277,18 +277,46 @@ def _blank(text: str) -> str:
     return re.sub(r"[^\n]", " ", text)
 
 
-def _without_inert(text: str, lines: Sequence[str]) -> str:
-    """The text with everything blanked that could fake the end of a hiding element."""
-    kept = list(lines)
-    opened = None
+def _tags(text: str) -> Iterator[tuple[int, re.Match[str] | None]]:
+    """Every tag start, with the whole tag when it is completed."""
+    for start in TAG_START.finditer(text):
+        position = start.start()
+        yield position, TAG.match(text, position, position + MAX_TAG_CHARS)
+
+
+def _fenced_spans(lines: Sequence[str]) -> Iterator[tuple[int, int]]:
+    offsets = list(accumulate((len(line) + 1 for line in lines), initial=0))
+    opened = 0
     for _, _, number, _, is_open in _fence_markers(lines, FENCE_OPENERS[0], set()):
         if is_open:
             opened = number
         else:
-            kept[opened + 1 : number] = [""] * (number - opened - 1)
-            opened = None
-    text = INERT.sub(lambda m: _blank(m[0]), "\n".join(kept))
-    return RAW_TEXT.sub(lambda m: m[1] + _blank(m[3]), text)
+            yield offsets[opened + 1], offsets[number]
+
+
+def _inert_mask(text: str, lines: Sequence[str]) -> bytearray:
+    """Marks the characters where a closing tag closes nothing."""
+    spans = [match.span() for match in INERT.finditer(text)]
+    spans += [match.span(2) for match in RAW_TEXT.finditer(text)]
+    spans += _fenced_spans(lines)
+    for _, tag in _tags(text):
+        if tag:
+            spans += [value.span() for value in QUOTED.finditer(text, *tag.span(3))]
+    mask = bytearray(len(text) + 1)
+    for start, end in spans:
+        mask[start:end] = b"\x01" * len(mask[start:end])
+    return mask
+
+
+def _without_faked_closers(text: str, lines: Sequence[str]) -> Iterator[Marker]:
+    """All markers but the tag closers in inert text. No opener is ever dropped, so
+    this scan can only find more to be open.
+    """
+    inert = _inert_mask(text, lines)
+    for marker in _line_markers(text):
+        start, _, _, kind, is_open = marker
+        if is_open or not kind.startswith("<") or not inert[start]:
+            yield marker
 
 
 def _scans(lines: Sequence[str]) -> Iterator[Iterator[Marker]]:
@@ -296,7 +324,7 @@ def _scans(lines: Sequence[str]) -> Iterator[Iterator[Marker]]:
     lines = text.split("\n")
     yield _line_markers(text)
     yield _line_markers(INERT.sub(lambda m: _blank(m[0]), text))
-    yield _line_markers(_without_inert(text, lines))
+    yield _without_faked_closers(text, lines)
     commented = _commented_lines(text)
     for opener in FENCE_OPENERS:
         yield _fence_markers(lines, opener, set())

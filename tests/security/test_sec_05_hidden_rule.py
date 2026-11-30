@@ -76,6 +76,15 @@ HIDING = {
     "tag_left_open": (DOC, above('<a href=x title="')),
     "unknown_tag_split_over_lines": (DOC, above("<x-note\nhidden>")),
     "front_matter": (DOC, f"---\n{DOC}"),
+    "opener_inside_lookalike_raw_text": (
+        DOC,
+        above("<title-x>\n<details>\n<textarea></details></textarea>\n</title-x>"),
+    ),
+    "lookalike_closer_ends_raw_text": (
+        DOC,
+        above("<details>\n<style></style-x></details></style>"),
+    ),
+    "opener_inside_a_loose_quote": (DOC, above('Set x="\n<details>\n`</details>`\n"')),
     "opener_after_many_kinds": (DOC, above(f"{FILLER_TAGS}\n<details>")),
     "opener_after_many_open_ones": (above(FAKE_OPENERS), above(f"{FAKE_OPENERS}<details>")),
     "closer_inside_a_fence": (DOC, above("<details>\n```\n</details>\n```")),
