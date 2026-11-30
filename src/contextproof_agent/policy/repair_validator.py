@@ -19,6 +19,7 @@ from contextproof_agent.analysis.instructions import (
     NORMATIVE_UPPER_CASE,
     TYPOGRAPHIC_QUOTES,
     extract_entries,
+    is_normative,
 )
 from contextproof_agent.domain.models import (
     Entry,
@@ -116,7 +117,10 @@ def _normative_phrases(text: str) -> Counter[str]:
 
 
 def _keeps_normative(entry: Entry, repair: Repair) -> bool:
-    return not _normative_phrases(entry.text) - _normative_phrases(repair.repaired)
+    """R3: the same phrases the same number of times, and none carried in by a new value."""
+    if any(is_normative(swap.new) for swap in repair.substitutions):
+        return False
+    return _normative_phrases(entry.text) == _normative_phrases(repair.repaired)
 
 
 def _is_grounded(

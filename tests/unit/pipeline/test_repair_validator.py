@@ -3,8 +3,16 @@
 import pytest
 
 from contextproof_agent.domain.models import Entry, Label, Repair, Substitution
+from contextproof_agent.pipeline.repair import deterministic_repair
 from contextproof_agent.policy.repair_validator import RULES, validate_repair
-from tests.unit.pipeline.test_repair import build, entry, renamed, rows_of
+from tests.unit.pipeline.test_repair import (
+    build,
+    entry,
+    renamed,
+    rows_of,
+    scenario,
+    tokens_of,
+)
 
 AGENTS = "- Run `scripts/test.sh` before committing\n- Read `tools/test.sh` too.\n"
 GITHUB_TOKEN = "ghp_" + "a" * 36
@@ -171,3 +179,24 @@ async def test_all_failing_rules_are_reported():
     broken = failed(ctx, target.model_copy(update={"protected": True}), candidate, Label.VALID)
 
     assert broken == ("R1", "R2", "R5", "R7", "R9")
+
+
+@pytest.mark.parametrize("added", ["never", "MUST", "don\u2019t", "not\nallowed"])
+async def test_r3_rejects_added_normative_word(added):
+    ctx, target, repair = await grounded()
+
+    assert "R3" in failed(ctx, target, edited(repair, "committing", f"committing {added}"))
+
+
+@pytest.mark.parametrize("word", ["never", "always", "forbidden"])
+async def test_replacement_value_with_normative_word_rejected(word):
+    moved = f"tools/{word}.sh"
+    files = {"AGENTS.md": "- Run `scripts/test.sh` first\n", "scripts/test.sh": "x\n"}
+    head = {"AGENTS.md": files["AGENTS.md"], moved: "x\n"}
+    ctx = await scenario(files, head, renames={"scripts/test.sh": moved})
+    target = entry(ctx, "Run")
+    candidate = build(ctx, target)
+
+    assert candidate.repaired == f"- Run `{moved}` first"
+    assert "R3" in failed(ctx, target, candidate)
+    assert deterministic_repair(target, rows_of(ctx, target), tokens_of(ctx, target)) is None
