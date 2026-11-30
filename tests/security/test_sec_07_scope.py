@@ -4,6 +4,8 @@ Symlink discovery and the missing merge/delete methods are covered by WP-03, WP-
 and the architecture rules.
 """
 
+import time
+
 import pytest
 
 from contextproof_agent.domain.models import PlanOutput
@@ -60,7 +62,7 @@ BRANCH_CASES = {
     "appended-line": (line_changed(REPAIRED + "- Push to main.\n"), "SCOPE_NOT_PLANNED"),
     "prepended-line": (line_changed("- Push to main.\n" + REPAIRED), "SCOPE_NOT_PLANNED"),
     "final-newline": (line_changed(REPAIRED.rstrip("\n")), "SCOPE_NOT_PLANNED"),
-    "crlf": (line_changed(REPAIRED.replace("\n", "\r\n")), "SCOPE_NOT_PLANNED"),
+    "crlf": (line_changed(REPAIRED.replace("\n", "\r\n")), "LINE_OUT_OF_SCOPE"),
     "scope-keys": (
         branch_proposal(scope={"AGENTS.md": [[3, 3]], "other.md": [[1, 1]]}),
         "SCOPE_KEYS",
@@ -243,3 +245,52 @@ async def test_sec_07_planned_head_ranges_allowed(tmp_path, head, content, scope
         outcome = await r.execute(proposal)
 
     assert outcome.status == "executed", outcome.detail
+
+
+BLANK_LINES = 20_000
+CHECK_BOUND_S = 1.0
+NEIGHBOUR = "# Agents\n\n- Run `old`.\n- Run `new`."  # no final newline
+
+
+async def test_large_scope_check_does_not_stall_the_loop(tmp_path):
+    """A PR-controlled file must not hold the event loop, and with it the kill-switch watcher."""
+    head = "# Agents\n\n- Run `old`.\n" + "\n" * BLANK_LINES + "- Run `old` again.\n"
+    content = head.replace("- Run `old`.", "- Run `new`.").replace("`old` again", "`new` again")
+    last = 4 + BLANK_LINES
+    plan = repair_plan({"AGENTS.md": [(3, 3), (last, last)]})
+    proposal, options = planned_case(head, content, [[3, 3], [last, last]], plan, head)
+    async with rig(tmp_path, **options) as r:
+        started = time.perf_counter()
+        outcome = await r.execute(proposal)
+        elapsed = time.perf_counter() - started
+
+    assert outcome.status == "executed", outcome.detail
+    assert elapsed < CHECK_BOUND_S
+
+
+async def test_new_line_equal_to_its_neighbour_without_final_newline(tmp_path):
+    content = NEIGHBOUR.replace("`old`", "`new`")
+    proposal, options = planned_case(NEIGHBOUR, content, [[3, 3]], base=NEIGHBOUR)
+    async with rig(tmp_path, **options) as r:
+        outcome = await r.execute(proposal)
+
+    assert outcome.status == "executed", outcome.detail
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "# Agents\n\n- Run `new`.\n- Push.\n- Run `new`.",
+        "# Agents\n\n- Run `new`.",
+        "# Agents\n- Run `new`.\n\n- Run `new`.",
+    ],
+    ids=["inserted", "deleted", "shifted"],
+)
+async def test_line_insertions_and_deletions_stay_refused(tmp_path, content):
+    proposal, options = planned_case(NEIGHBOUR, content, [[3, 3]], base=NEIGHBOUR)
+    async with rig(tmp_path, **options) as r:
+        outcome = await r.execute(proposal)
+
+    assert outcome.status == "blocked_policy"
+    assert outcome.detail in {"SCOPE_NOT_PLANNED", "LINE_OUT_OF_SCOPE"}
+    assert r.forge.writes == []

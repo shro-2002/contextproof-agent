@@ -7,8 +7,6 @@ validated repairs.
 
 import re
 from collections import Counter
-from collections.abc import Sequence
-from difflib import SequenceMatcher
 from typing import Literal
 
 from pydantic import TypeAdapter, ValidationError
@@ -104,27 +102,15 @@ def _json_object[T](adapter: TypeAdapter[T], raw: str, rule: str) -> T:
 
 
 LineRange = tuple[int, int]
-# (first head line index, head index after, number of replacement lines)
-Region = tuple[int, int, int]
 
 
-def _changed_regions(head: str, new: str) -> list[Region]:
+def _changed_lines(head: str, new: str) -> list[int] | None:
+    """Head line numbers that differ; None if the line count changed (repairs never do, R6)."""
     old_lines, new_lines = head.split("\n"), new.split("\n")  # numbered as extraction does
-    matcher = SequenceMatcher(None, old_lines, new_lines, autojunk=False)
-    return [
-        (first, after, new_after - new_first)
-        for tag, first, after, new_first, new_after in matcher.get_opcodes()
-        if tag != "equal"
-    ]
-
-
-def _changes_within(regions: Sequence[Region], ranges: Sequence[LineRange]) -> bool:
-    """Every changed head line is in a range."""
-    return all(
-        any(low <= line <= high for low, high in ranges)
-        for first, after, _ in regions
-        for line in range(first + 1, after + 1)
-    )
+    if len(old_lines) != len(new_lines):
+        return None
+    pairs = enumerate(zip(old_lines, new_lines, strict=True), start=1)
+    return [number for number, (old, changed) in pairs if old != changed]
 
 
 def _head_ranges(base: str, head: str, repair: Repair) -> list[LineRange]:
@@ -166,13 +152,12 @@ def planned_branch(trigger: Trigger) -> str:
 
 def _check_file(content: str, head: str, ranges: list[LineRange], planned: list[LineRange]) -> None:
     require(all(1 <= low <= high for low, high in ranges), "SCOPE_RANGE")
-    regions = _changed_regions(head, content)
-    # Repairs never change the line count (R6).
-    keeps_lines = all(after - first == added for first, after, added in regions)
-    require(keeps_lines, "SCOPE_NOT_PLANNED")
+    changed = _changed_lines(head, content)
+    require(changed is not None, "SCOPE_NOT_PLANNED")
     # Each range must be a different validated repair's block.
     require(not Counter(ranges) - Counter(planned), "SCOPE_NOT_PLANNED")
-    require(_changes_within(regions, ranges), "LINE_OUT_OF_SCOPE")
+    inside = all(any(low <= line <= high for low, high in ranges) for line in changed)
+    require(inside, "LINE_OUT_OF_SCOPE")
 
 
 def _check_branch(
