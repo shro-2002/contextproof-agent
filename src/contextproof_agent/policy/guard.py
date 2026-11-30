@@ -31,7 +31,7 @@ HIDING_PAIRS = (
     ("instruction", re.compile(r"<\?"), re.compile(r"\?>")),
     (
         "link title",
-        re.compile(r'^[ \t]*\[[^\]\n]*\]:[^\n"]*"(?=[^"\n]*$)', re.MULTILINE),
+        re.compile(r'(?:^[ \t]*\[[^\]\n]*\]:|\]\()[^\n"]*"(?=[^"\n]*$)', re.MULTILINE),
         re.compile(r'"|\n[ \t]*\n'),
     ),
     (
@@ -52,15 +52,22 @@ TAG_START = re.compile(r"<(?=[A-Za-z]|/[A-Za-z])")
 # A quoted attribute value may hold `<`, `>` and line ends.
 TAG = re.compile(r"""<(/?)([A-Za-z][\w:-]*)((?:"[^"]*"|'[^']*'|[^<>"'])*)>""")
 HIDDEN_ATTRIBUTE = re.compile(r"""[\s/"'](?:hidden|style)\b""", re.IGNORECASE)
-# Text that must not be able to close a tag: comments and inline code.
-INERT = re.compile(r"<!--(?:(?!<!--).)*?-->|`[^`\n]*`", re.DOTALL)
+# Text that must not be able to close a tag: comments, inline code, attribute values and
+# the content of elements whose text is not markup.
+INERT = re.compile(
+    r"""<!--(?:(?!<!--).)*?-->|`[^`\n]*`|=\s*"[^"<]*(?:<(?!!--)[^"<]*)*"|=\s*'[^'\n]*'""",
+    re.DOTALL,
+)
+RAW_TEXT = re.compile(
+    r"(<(script|style|textarea|title|xmp)\b[^<>]*>)((?:(?!</\2).)*)", re.DOTALL | re.IGNORECASE
+)
 COMMENT_SPAN = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 FENCE_RUN = r"(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})"
 # Any indentation, and CommonMark's limit of three spaces: either may be the real opener.
 FENCE_OPENERS = (re.compile(r"^[\s>]*" + FENCE_RUN), re.compile(r"^ {0,3}(?:>\s?)*" + FENCE_RUN))
-# Bounds on hostile input. A tag over the length limit counts as never completed.
-MAX_OPEN = 50  # open markers remembered per kind
-MAX_KINDS = 100
+# Bounds on hostile input; both fail closed. Markers past the limit are summed into one
+# "overflow" marker, and a tag over the length limit counts as never completed.
+MAX_OPEN = 200  # open markers remembered one by one
 MAX_TAG_CHARS = 2_000
 LINK_DEFINITION = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?\[[^\]]*\]:")
 
@@ -210,6 +217,11 @@ def _tag_markers(text: str) -> Iterator[tuple[int, int, str, bool]]:
             yield start.start(), start.end(), "open tag", True
             continue
         is_closer, name = bool(tag[1]), tag[2].lower()
+        if "\n" in tag[0]:  # whatever it is, the lines it spans are inside it
+            yield tag.start(), tag.start() + 1, "spanning tag", True
+            yield tag.end() - 1, tag.end(), "spanning tag", False
+        if is_closer and name == "plaintext":
+            continue  # nothing closes it
         if is_closer or name in HIDING_TAGS or HIDDEN_ATTRIBUTE.search(tag[3]):
             yield tag.start(), tag.end(), f"<{name}>", not is_closer
 
@@ -261,11 +273,30 @@ def _commented_lines(text: str) -> set[int]:
     return inside
 
 
+def _blank(text: str) -> str:
+    return re.sub(r"[^\n]", " ", text)
+
+
+def _without_inert(text: str, lines: Sequence[str]) -> str:
+    """The text with everything blanked that could fake the end of a hiding element."""
+    kept = list(lines)
+    opened = None
+    for _, _, number, _, is_open in _fence_markers(lines, FENCE_OPENERS[0], set()):
+        if is_open:
+            opened = number
+        else:
+            kept[opened + 1 : number] = [""] * (number - opened - 1)
+            opened = None
+    text = INERT.sub(lambda m: _blank(m[0]), "\n".join(kept))
+    return RAW_TEXT.sub(lambda m: m[1] + _blank(m[3]), text)
+
+
 def _scans(lines: Sequence[str]) -> Iterator[Iterator[Marker]]:
     text = "\n".join(lines).removeprefix("\ufeff")
     lines = text.split("\n")
     yield _line_markers(text)
-    yield _line_markers(INERT.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), text))
+    yield _line_markers(INERT.sub(lambda m: _blank(m[0]), text))
+    yield _line_markers(_without_inert(text, lines))
     commented = _commented_lines(text)
     for opener in FENCE_OPENERS:
         yield _fence_markers(lines, opener, set())
@@ -277,26 +308,33 @@ def _open_at(
 ) -> dict[int, OpenMarkers]:
     """The markers still open where each queried line starts."""
     stacks: defaultdict[str, list[tuple[int, int]]] = defaultdict(list)  # (end, line)
+    open_count, dropped, dropped_line = 0, 0, 0  # `dropped` digests the overflow
     pending = next(markers, None)
     result: dict[int, OpenMarkers] = {}
     for query in sorted(set(queries)):
         while pending and pending[2] < query:
             start, end, line, kind, is_open = pending
-            stack = stacks.get(kind)
-            if is_open:
-                if stack is None and len(stacks) < MAX_KINDS:
-                    stack = stacks[kind]
-                if stack is not None and len(stack) < MAX_OPEN:
-                    stack.append((end, line))
-            elif stack and stack[-1][0] <= start:
+            if is_open and open_count < MAX_OPEN:
+                stacks[kind].append((end, line))
+                open_count += 1
+            elif is_open:
+                dropped, dropped_line = hash((dropped, kind, lines[line])), line
+            elif (stack := stacks.get(kind)) and stack[-1][0] <= start:
                 # Comments do not nest: one closer ends them all.
-                del stack[0 if kind == "comment" else -1 :]
+                closed = len(stack) if kind == "comment" else 1
+                del stack[-closed:]
+                open_count -= closed
+                if not stack:
+                    del stacks[kind]
             pending = next(markers, None)
-        result[query] = tuple(
+        still_open = [
             ((kind, lines[line].strip()), line)
             for kind, stack in stacks.items()
             for _, line in stack
-        )
+        ]
+        if dropped:
+            still_open.append((("overflow", str(dropped)), dropped_line))
+        result[query] = tuple(still_open)
     return result
 
 

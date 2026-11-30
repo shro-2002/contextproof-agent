@@ -45,6 +45,9 @@ async def test_sec_05_comment_opened_above_the_demo_rule_fails_the_guard():
     assert guard_status(ctx, output) == "failure"
 
 
+FILLER_TAGS = "".join(f"<x{n} hidden></x{n}>" for n in range(300))
+FAKE_OPENERS = "<details>\n" * 300
+SWALLOWED = DOC + '">\n'  # closes an attribute far below the rule
 COMMENTED = above("<!-- notes\nmore notes\n-->")
 
 HIDING = {
@@ -73,6 +76,15 @@ HIDING = {
     "tag_left_open": (DOC, above('<a href=x title="')),
     "unknown_tag_split_over_lines": (DOC, above("<x-note\nhidden>")),
     "front_matter": (DOC, f"---\n{DOC}"),
+    "opener_after_many_kinds": (DOC, above(f"{FILLER_TAGS}\n<details>")),
+    "opener_after_many_open_ones": (above(FAKE_OPENERS), above(f"{FAKE_OPENERS}<details>")),
+    "closer_inside_a_fence": (DOC, above("<details>\n```\n</details>\n```")),
+    "closer_inside_raw_text": (DOC, above("<details>\n<textarea></details></textarea>")),
+    "closer_inside_an_attribute": (DOC, above('<details>\n<a title="</details>">')),
+    "plaintext_never_closes": (DOC, above("<plaintext>\n</plaintext>")),
+    "rule_inside_an_attribute": (DOC, SWALLOWED.replace("## Rules", '<a title="\n## Rules')),
+    "rule_inside_an_image_alt": (DOC, SWALLOWED.replace("## Rules", '<img alt="\n## Rules')),
+    "rule_inside_a_link_title": (DOC, above('[x](y "')),
     "quoted_angle_bracket": (DOC, above('<div title=">" hidden>')),
     "attribute_over_lines": (DOC, above('<div title="a\n>b" hidden>')),
     "slash_before_attribute": (DOC, above("<div/hidden>")),
@@ -118,6 +130,8 @@ BENIGN = {
     "closed_fence": above("```\nnpm test\n```"),
     "closed_nested_fence": above("- step\n\n      ```\n      x\n      ```"),
     "closed_details": above("<details>\nx\n</details>"),
+    "closed_details_with_code": above("<details>\n```\nx\n```\n</details>"),
+    "tag_over_lines_closed_above": above('<a href="x"\n  title="y">z</a>'),
 }
 
 
