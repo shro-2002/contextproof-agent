@@ -301,6 +301,24 @@ async def test_local_merged_pr_is_not_open(db, repo, merge):
     assert await forge.find_open_prs_by_head_prefix(REPO, prefix) == ()
 
 
+async def test_local_open_pr_lookup_applies_base_and_merged_filters_together(db, repo):
+    """The merged pull request matches the base; the open one does not. Neither is adopted."""
+    forge = forge_for(db, repo)
+    await create(forge, repo.heads["feature"], {"AGENTS.md": "fixed\n"})
+    await forge.open_pull_request(REPO, BRANCH, "feature", "title", "body")
+    other_base = (
+        "INSERT INTO local_pull_requests (repo, head, base, title, body, opened_by, created_at)"
+        " VALUES (?, ?, 'main', 't', '', 'agent', 'now') RETURNING pr_number"
+    )
+    row = await db.write(lambda conn: conn.execute(other_base, (REPO.full_name, BRANCH)).fetchone())
+    await repo.git("checkout", "-q", "feature")
+    await repo.git("merge", "-q", "--no-ff", BRANCH)
+
+    assert await forge.find_open_pr_by_head(REPO, BRANCH, "feature") is None
+    url = f"local://local/demo-repo/pull/{row['pr_number']}"
+    assert await forge.find_open_pr_by_head(REPO, BRANCH, "main") == url
+
+
 async def test_find_open_prs_by_head_prefix(db, repo):
     forge = forge_for(db, repo)
     prefix = "contextproof/repair/pr-1-"
