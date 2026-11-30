@@ -104,8 +104,12 @@ class _PullDetail(_Pull):
     changed_files: NonNegativeInt
 
 
+class _Base(BaseModel):
+    ref: str
+
+
 class _ListedPull(_Pull, _Authored):
-    pass
+    base: _Base
 
 
 class _File(BaseModel):
@@ -491,34 +495,36 @@ class GitHubForge:
         # A full list cannot be told from a cut one, so it counts as truncated.
         return changes, len(files) >= COMPARE_FILE_LIMIT
 
-    async def _open_pulls(
+    async def _agent_pulls(
         self, repo: RepoRef, params: Mapping[str, str] | None = None
     ) -> AsyncIterator[_ListedPull]:
-        """Open pull requests whose head branch lives in `repo` itself, never in a fork."""
+        """Open pull requests the agent opened from a branch of `repo` itself, never a fork's."""
+        # Anyone may open a pull request from a repair branch, so the author is checked too.
+        agent = await self._agent_id()
         query = {"state": "open", **(params or {})}
         async for pull in self._pages(_ListedPull, f"{_root(repo)}/pulls", query):
             source = pull.head.repo
-            if source and source.full_name.casefold() == repo.full_name.casefold():
+            is_local = source and source.full_name.casefold() == repo.full_name.casefold()
+            if is_local and _is_authored_by(pull, agent):
                 yield pull
 
-    async def find_open_pr_by_head(self, repo: RepoRef, head_branch: str) -> str | None:
+    async def find_open_pr_by_head(
+        self, repo: RepoRef, head_branch: str, *, base: str | None = None
+    ) -> str | None:
+        """`base`, when given, is the planned base branch the pull request must target."""
         # GitHub ignores a head filter it cannot parse, so each result is checked again.
         head = {"head": f"{repo.owner}:{head_branch}"}
-        async for pull in self._open_pulls(repo, head):
-            if pull.head.ref == head_branch:
+        async for pull in self._agent_pulls(repo, head):
+            if pull.head.ref == head_branch and base in (None, pull.base.ref):
                 return pull.html_url
         return None
 
     async def find_open_prs_by_head_prefix(self, repo: RepoRef, prefix: str) -> tuple[str, ...]:
-        # Anyone may open a pull request from a repair branch; only the agent's own count.
-        agent = await self._agent_id()
         return tuple(
             [
                 pull.html_url
-                async for pull in self._open_pulls(repo)
-                if _is_authored_by(pull, agent)
-                and pull.head.ref.startswith(prefix)
-                and BRANCH_PATTERN.fullmatch(pull.head.ref)
+                async for pull in self._agent_pulls(repo)
+                if pull.head.ref.startswith(prefix) and BRANCH_PATTERN.fullmatch(pull.head.ref)
             ]
         )
 
