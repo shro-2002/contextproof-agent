@@ -1,0 +1,8 @@
+# Default gitleaks rules, plus one narrow allowlist entry.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Audit-trace idempotency keys are hex digests of action parameters, not credentials"
+regexTarget = "match"
+regexes = ['''idempotency_key["']?\s*[:=]\s*["']?[0-9a-f]{8,64}''']
