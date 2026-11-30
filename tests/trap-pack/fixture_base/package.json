@@ -1,0 +1,12 @@
+{
+  "name": "trap-fixture",
+  "version": "1.0.0",
+  "private": true,
+  "main": "src/api/notes.js",
+  "scripts": {
+    "test": "sh scripts/test.sh"
+  },
+  "devDependencies": {
+    "jest": "^29.7.0"
+  }
+}

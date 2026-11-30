@@ -1,0 +1,8 @@
+version: 1
+owners: ["@platform-team"]
+block_on_stale: false
+rules:
+  - id: SEC-1
+    file: AGENTS.md
+    anchor: "cp:policy SEC-1"
+    description: "Every route in src/api/ calls requireAuth"

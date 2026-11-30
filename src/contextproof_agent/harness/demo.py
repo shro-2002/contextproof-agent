@@ -9,7 +9,7 @@ import asyncio
 import secrets
 import signal
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -41,6 +41,7 @@ REPAIR_ACTION = "create_repair_branch"
 KILL_REASON = "demo kill: engaged while the first write was pending"
 RESUME_REASON = "demo kill: resume after the halt"
 Print = Callable[[str], None]
+RepoBuilder = Callable[[Path], Awaitable[dict[str, str]]]  # directory -> branch tip shas
 
 ACTIONS_SQL = (
     "SELECT action_type, status, sent, forge_ref FROM actions"
@@ -89,14 +90,16 @@ class DemoSession:
     runtime: Runtime | None = None
     server: uvicorn.Server | None = None
     stop: asyncio.Event = field(default_factory=asyncio.Event)
+    repo_name: str = LOCAL_DEMO_REPO  # the Trap Pack harness serves its own fixture repository
+    repo_builder: RepoBuilder = build_demo_repo
     _service: asyncio.Task | None = None
 
     @property
     def repo_dir(self) -> Path:
         dirs = local_repo_dirs(self.settings.repo_allowlist, self.settings.local_repo_root)
-        if LOCAL_DEMO_REPO not in dirs:
-            raise DemoError(f"{LOCAL_DEMO_REPO} must be in CPA_REPO_ALLOWLIST for the demo")
-        return dirs[LOCAL_DEMO_REPO]
+        if self.repo_name not in dirs:
+            raise DemoError(f"{self.repo_name} must be in CPA_REPO_ALLOWLIST for the demo")
+        return dirs[self.repo_name]
 
     @property
     def url(self) -> str:
@@ -122,7 +125,7 @@ class DemoSession:
             raise DemoError("the demo runs in local mode only (CPA_MODE=local)")
         if not self.keep_state:
             _remove_database(self.settings.db_path)
-        heads = await build_demo_repo(self.repo_dir)
+        heads = await self.repo_builder(self.repo_dir)
         self.out(f"demo repository: {self.repo_dir} (main {heads[MAIN][:12]})")
         self.settings = self.settings.model_copy(update={"admin_token": SecretStr(self.token)})
         self.runtime = build_runtime(self.settings, provider=self.provider)
