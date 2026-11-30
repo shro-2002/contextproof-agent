@@ -155,6 +155,34 @@ async def test_mixed_directory_targets_have_no_rename_row(changes):
     assert replacements(bundle) == {}
 
 
+@pytest.mark.parametrize(
+    ("base_extra", "head_extra", "extra_changes"),
+    [
+        ({"src/app.ts": ""}, {"src/app.ts": ""}, ()),
+        ({"lib/admin.ts": ""}, {"src/admin.ts": ""}, (renamed("lib/admin.ts", "src/admin.ts"),)),
+        ({}, {"src/new.ts": ""}, (changed("src/new.ts", "added"),)),
+        ({"src/deep/app.ts": ""}, {"src/deep/app.ts": ""}, ()),
+        ({"src/gone.ts": ""}, {}, (changed("src/gone.ts", "removed"),)),
+    ],
+    ids=["code already there", "other files moved in", "file added", "nested code", "emptied"],
+)
+async def test_directory_rename_into_populated_folder_no_row(base_extra, head_extra, extra_changes):
+    """An exception for one folder must never be rewritten to cover other code."""
+    text = "Except `sandbox/demo/`, which is public."
+    bundle = await collect(
+        text,
+        {"sandbox/demo/ping.ts": "", **base_extra},
+        {"src/ping.ts": "", **head_extra},
+        (renamed("sandbox/demo/ping.ts", "src/ping.ts"), *extra_changes),
+    )
+    (entry,) = entries_of(text)
+
+    assert rows(bundle, "PATH_RENAMED") == []
+    assert replacements(bundle) == {}
+    assert deterministic_stale_tokens(entry, bundle.evidence) == {"sandbox/demo/"}
+    assert bundle.deterministic_flags == {entry.entry_id: (MISSING_FLAG,)}
+
+
 async def test_recreated_old_path_has_no_replacement():
     bundle = await collect(
         "Run `scripts/test.sh`",

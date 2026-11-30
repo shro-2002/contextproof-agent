@@ -7,6 +7,7 @@ strings, never resolved on a filesystem (T18), and a malformed manifest counts a
 import asyncio
 import json
 import re
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
@@ -78,12 +79,12 @@ class _Version:
 
     sha: str
     blobs: frozenset[str]
-    directories: frozenset[str]
+    blobs_under: Counter[str]  # directory -> blobs below it, at any depth
     manifests: dict[str, dict] = field(default_factory=dict)
     is_partial: bool = False  # some manifest was not read
 
     def has(self, path: str) -> bool:
-        return path in self.blobs or path in self.directories
+        return path in self.blobs or path in self.blobs_under
 
     def scripts(self, manifest_path: str) -> dict:
         return _section(self.manifests.get(manifest_path, {}), "scripts")
@@ -175,8 +176,8 @@ async def _load_manifest(reader: _Reader, version: _Version, path: str) -> None:
 
 async def _load_version(reader: _Reader, sha: str) -> _Version:
     blobs = frozenset(await reader.forge.list_tree(reader.repo, sha))
-    directories = frozenset(parent for path in blobs for parent in _parents(path))
-    version = _Version(sha, blobs, directories)
+    blobs_under = Counter(parent for path in blobs for parent in _parents(path))
+    version = _Version(sha, blobs, blobs_under)
     await _load_manifest(reader, version, MANIFEST)
     for path in _workspace_manifests(version.manifests.get(MANIFEST, {}), blobs):
         await _load_manifest(reader, version, path)
@@ -343,13 +344,24 @@ class _Checks:
         if new := self.changes.renamed.get(old):
             return _renamed_row(EvidenceKind.PATH_RENAMED, old, new)
         # A directory moved only if it existed and no blob is left under it at head (C4).
-        if old not in self.base.directories or old in self.head.directories:
+        if old not in self.base.blobs_under or old in self.head.blobs_under:
             return None
         moved = self.changes.under.get(old, [])
-        if not (target := _directory_target(moved, old)):
+        target = _directory_target(moved, old)
+        if not target or not self._has_only_moved_files(target, moved):
             return None
         detail = f"{len(moved)} files moved to {target}"
         return _renamed_row(EvidenceKind.PATH_RENAMED, old, target, detail)
+
+    def _has_only_moved_files(self, target: str, moved: Sequence[ChangedFile]) -> bool:
+        """Whether `target` is new and holds nothing at head but the moved files.
+
+        Otherwise an exception written for the old folder would widen to other code.
+        """
+        if target in self.base.blobs_under:
+            return False
+        arrived = {change.path for change in moved} & self.head.blobs
+        return bool(arrived) and self.head.blobs_under[target] == len(arrived)
 
     def _script(self, name: str) -> list[_Row]:
         states = (self.base.script_state(name), self.head.script_state(name))
