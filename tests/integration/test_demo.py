@@ -37,6 +37,7 @@ from contextproof_agent.model.provider import (
     VerifyRequest,
     VerifyResult,
 )
+from contextproof_agent.security.egress import EgressClient
 from contextproof_agent.security.outbound import scan_outbound
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -47,6 +48,7 @@ REPAIR = "create_repair_branch"
 MEMORY = "contextproof/memory"
 POLICY_GUARD = "contextproof/policy-guard"
 FAST_GRACE_MS = "50"
+DEMO_GRACE_MS = "1500"
 
 HOSTILE_GITCONFIG = """[user]
     name = Hostile
@@ -340,3 +342,36 @@ def test_replay_fixtures_have_no_secret_patterns():
     fixtures = [path for path in REPLAY_DIR.rglob("*") if path.is_file()]
     found = {str(path): scan_outbound(path.read_text(errors="replace"), ()) for path in fixtures}
     assert {path: kinds for path, kinds in found.items() if kinds} == {}
+
+
+def test_demo_kill_truthful_and_halted(demo_env, monkeypatch, capsys):
+    monkeypatch.setenv("CPA_ACTION_GRACE_MS", DEMO_GRACE_MS)
+
+    exit_code = main(["demo", "kill"])
+    out = capsys.readouterr().out
+
+    assert exit_code == 0, out
+    assert "outcome create_repair_branch: cancelled (sent=false)" in out
+    assert "is HALTED (halted runs stay halted)" in out
+
+
+async def test_demo_serves_dashboard_with_session_token(demo_env):
+    session, _ = scripted_session(demo_env)
+    port = session.settings.port
+    client = EgressClient(frozenset(), loopback_port=port)
+    base = f"http://127.0.0.1:{port}"
+    body = b'{"reason": "judge pressed Kill"}'
+    try:
+        await session.start()
+        page = await client.request("GET", f"{base}/")
+        refused = await client.request("POST", f"{base}/api/control/kill", content=body)
+        bearer = {"Authorization": f"Bearer {session.token}"}
+        kill = await client.request(
+            "POST", f"{base}/api/control/kill", content=body, headers=bearer
+        )
+    finally:
+        await client.aclose()
+        await session.close()
+    assert page.status_code == 200
+    assert refused.status_code == 401
+    assert kill.status_code == 200 and kill.json()["data"]["kill_switch"] == "engaged"
