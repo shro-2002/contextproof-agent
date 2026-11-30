@@ -34,16 +34,14 @@ Status as of 2026-11-30 about 15:15 UTC. `[x]` = verified (by whom is stated); `
 ## Video
 
 - [x] Recorded, 2:52.6 (limit 3:00), every shot labelled LIVE / SCRIPTED / REPLAY / LOCAL. The live take is one unattended webhook-to-repair-PR run. The kill switch is shown as REPLAY terminal output, not a live GitHub kill.
-- [x] Uploaded to YouTube (https://youtu.be/khK_JnQrhps); public oEmbed returns 200 without login.
-- [x] Revision 3 fixes the repair PR #2 card at about 0:25 (`→ main` corrected to `→ feature/move-tests`); file `contextproof-video/out/ContextProof-Agent-Agentware-2026.mp4`.
-- [ ] **owner** Decide: re-upload revision 3 (new URL; then replace the link and the erratum in README) or keep the current upload (README erratum covers it).
+- [x] Revision 3 uploaded to YouTube: https://youtu.be/6dTm_To_0UA (public, 173 s; oEmbed returns 200 without login). It fixes the repair PR #2 card at about 0:25 (`→ main` corrected to `→ feature/move-tests`). README links it; the earlier upload and its erratum were removed from README.
 - [x] Demo traces committed; video linked in README.
 
 ## Submit
 
 - [x] Brief and Trap Pack page re-read on 2026-11-30 (independent review).
 - [x] Repository public (anonymous HTTP 200). No CI configured.
-- [ ] **owner** Push the final documentation commit to `main` and confirm it on GitHub.
+- [x] Final documentation commits pushed to `main` (approved by the owner 2026-11-30) and checked anonymously on GitHub.
 - [ ] **owner** Submit the form (https://tally.so/r/WJzRbk): team members, track "Developer Workflow", public repo URL, video URL, partner challenges (none), relationship disclosure in free text (paragraph below).
 - [ ] **owner** Save the confirmation.
 

@@ -2,9 +2,7 @@
 
 **Continuous integration for AI coding-agent memory.** When a pull request changes code, ContextProof Agent finds the `AGENTS.md` / `CLAUDE.md` entries the change made false, opens an evidence-backed repair pull request on its own, flags the invalidations that need a human, never edits the engineering rules those files protect, and fails a status check when a pull request edits or removes a registered protected rule (known gaps: [SAFETY.md, residual risks](SAFETY.md#residual-risks)).
 
-Agentware 2026 entry, track **Developer Workflow**. Demo video (2:52): **https://youtu.be/khK_JnQrhps**.
-
-> **Video errata.** At about 0:25 the re-typeset card for repair PR #2 reads `contextproof/repair/pr-1-f9b1c3d → main`. The real base is `feature/move-tests` (the human PR's branch); the agent never targets `main` in the live run. The narration's "twenty-nine-second" repair is 28 s by GitHub `created_at` (see [Evidence](#live-github-run-2026-11-30)).
+Agentware 2026 entry, track **Developer Workflow**. Demo video (2:52): **https://youtu.be/6dTm_To_0UA**. The narration's "twenty-nine-second" repair is 28 s by GitHub `created_at` and 29 s to the agent's recorded API confirmation (see [Evidence](#live-github-run-2026-11-30)).
 
 Reading time: about 6 minutes.
 
