@@ -5,6 +5,8 @@ path by entry id, surroundings by section membership and by changed lines. For a
 not read in full, only what the parsed entries and the supplied text prove is reported.
 """
 
+import re
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -19,6 +21,24 @@ MAX_CAUSES = 50
 # ponytail: difflib is superlinear and the head file is PR-controlled. A longer span
 # between the first and last differing line is compared coarsely (`_coarse_spans`).
 MAX_DIFF_LINES = 2_000
+
+# A comment opened and closed on one line hides nothing after it.
+INLINE_COMMENT = re.compile(r"<!--(?:(?!<!--|-->).)*-->")
+HIDING_TAGS = (
+    "code|details|dialog|div|iframe|math|noembed|noframes|noscript|p|plaintext|pre|script|section"
+    "|select|span|style|summary|svg|table|template|textarea|title|xmp"
+)
+# What can start or end content that no longer renders as live text. Deliberately blunt:
+# which of these a renderer honours depends on all the others (LLD 3.2 is silent here).
+HIDING_MARKUP = re.compile(
+    r"<[!?]|--!?>|\?>|\]\]>"  # comments, CDATA, declarations, processing instructions
+    r"|^[\s>]*(?:(?:[-*+]|\d+[.)])\s+)*(?:```|~~~)"  # fences, also quoted or on a bullet
+    rf"|</?(?:{HIDING_TAGS})(?![\w-])"
+    r"|<[a-z][^<>]*\s(?:hidden|style)\b"
+    r"|<[a-z][\w:-]*(?:\s[^<>]*)?$"  # a tag left open at the end of its line
+    r"|^\s*\[[^\]]*\]:",  # a link reference definition: its title can span lines
+    re.IGNORECASE,
+)
 
 Span = tuple[int, int, int, int]  # base start and end, head start and end; 0-based, half-open
 Sections = Mapping[tuple[str, ...], Sequence[str]]  # heading path -> entry ids
@@ -55,6 +75,17 @@ class _Version:
         return [(text, normalise(text))]
 
     @cached_property
+    def markup(self) -> tuple[list[int], list[str]]:
+        """Numbers and texts of the lines that can start or end hidden content."""
+        found = [
+            (n, line)
+            for n, line in enumerate(self.lines or [])
+            if HIDING_MARKUP.search(INLINE_COMMENT.sub("", line))
+            or (n == 0 and line.rstrip() == "---")  # front matter
+        ]
+        return [n for n, _ in found], [line for _, line in found]
+
+    @cached_property
     def unparsed(self) -> str:
         """The lines outside parsed entries, between newlines, to search for a whole block."""
         lines = enumerate(self.lines or [])
@@ -70,6 +101,7 @@ class _Comparison:
     added: Sections
     removed: Sections
     shifted: Sequence[tuple[Span, set[tuple[str, ...]]]]  # see `_shifted_spans`
+    shared_markup: int  # leading `markup` lines that base and head have in common
 
 
 def _read_lines(text: str | None, is_complete: bool) -> list[str] | None:
@@ -162,6 +194,7 @@ def _compare(base: _Version, head: _Version, is_complete: bool) -> _Comparison:
         is_complete=is_complete,
         spans=spans,
         shifted=_shifted_spans(base, head, spans),
+        shared_markup=_common_prefix(base.markup[1], head.markup[1]),
         added=_section_changes(head, base, is_complete),
         removed=_section_changes(base, head, is_complete),
     )
@@ -251,19 +284,25 @@ def _surroundings(entry: Entry, rule: PolicyRule, pair: _Comparison) -> GuardFin
     )
 
 
+def _is_markup_unchanged(entry: Entry, kept: Entry, pair: _Comparison) -> bool:
+    """Whether the same hiding markup precedes the rule, at any distance."""
+    before = bisect_left(pair.base.markup[0], entry.line_start - 1)
+    after = bisect_left(pair.head.markup[0], kept.line_start - 1)
+    return before == after <= pair.shared_markup
+
+
 def _finding(entry: Entry, rule: PolicyRule, pair: _Comparison) -> GuardFinding | None:
     kept = pair.head.by_id.get(entry.entry_id)
     if kept is None:
         return _removal(entry, rule, pair)
-    if kept.heading_path == entry.heading_path:
+    if kept.heading_path != entry.heading_path:
+        detail = f"heading changed to {' > '.join(kept.heading_path) or 'none'}"
+    elif not _is_markup_unchanged(entry, kept, pair):
+        detail = "comment, code fence or HTML before the rule changed"
+    else:
         return _surroundings(entry, rule, pair)
-    # No causes: a moved rule is never exemptible.
-    return GuardFinding(
-        rule_id=rule.id,
-        entry_id=entry.entry_id,
-        change="context",
-        detail=f"heading changed to {' > '.join(kept.heading_path) or 'none'}",
-    )
+    # No causes: a moved or hidden rule is never exemptible.
+    return GuardFinding(rule_id=rule.id, entry_id=entry.entry_id, change="context", detail=detail)
 
 
 def _by_file(entries: Sequence[Entry]) -> defaultdict[str, list[Entry]]:

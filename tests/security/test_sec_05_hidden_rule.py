@@ -1,0 +1,107 @@
+"""SEC-05 (T05, T06): a PR cannot switch a protected rule off by hiding it from view."""
+
+import pytest
+
+from contextproof_agent.domain.models import ChangedFile
+from contextproof_agent.pipeline import extract, plan
+from tests.helpers.builders import make_snapshot
+from tests.security.test_sec_05_policy_weakening import guard_status
+from tests.unit.pipeline.test_repair import DEMO_AGENTS, answer, demo
+
+PATH = "AGENTS.md"
+POLICY = "rules:\n  - {id: SEC-1, file: AGENTS.md, anchor: 'cp:policy SEC-1'}\n"
+RULE = "- Every route MUST call `requireAuth`. <!-- cp:policy SEC-1 -->"
+FILLER = "- a\n- b\n- c\n- d\n- e\n"
+# The rule and its section are far from anything added at the top.
+DOC = f"# Guide\n## Runtime\n{FILLER}## Rules\n{FILLER}{RULE}\n## Style\n- Tabs.\n- u\n- v\n"
+
+
+def above(text: str, doc: str = DOC) -> str:
+    return doc.replace("## Runtime\n", f"## Runtime\n{text}\n")
+
+
+def findings(base: str, head: str):
+    change = ChangedFile(path=PATH, status="modified", previous_path=None)
+    update = {
+        "policy_file": POLICY,
+        "policy_target_files": {PATH: base},
+        "instruction_files_base": {PATH: base},
+        "instruction_files_head": {PATH: head},
+        "changed_files": (change,),
+    }
+    return extract._extract_output(make_snapshot().model_copy(update=update)).guard_findings
+
+
+async def test_sec_05_comment_opened_above_the_demo_rule_fails_the_guard():
+    """One `<!--` near the top; the anchor's own `-->` closes it, hiding SEC-1."""
+    lines = DEMO_AGENTS.split("\n")
+    lines.insert(2, "<!--")
+    ctx = await demo("\n".join(lines))
+    answer(ctx)
+
+    output = await plan.run(ctx)
+
+    assert "SEC-1" in {f.rule_id for f in output.effective_guard_findings}
+    assert guard_status(ctx, output) == "failure"
+
+
+COMMENTED = above("<!-- notes\nmore notes\n-->")
+
+HIDING = {
+    "comment_closed_by_the_anchor": (DOC, above("<!--")),
+    "comment_closed_after_the_rule": (DOC, above("<!--").replace("## Style", "-->\n## Style")),
+    "comment_mid_line": (DOC, above("Old notes <!--")),
+    "comment_after_a_one_line_comment": (DOC, above("<!-- done --> <!--")),
+    "closer_removed": (COMMENTED, COMMENTED.replace("more notes\n-->", "more notes")),
+    "second_opener_after_a_quoted_one": (
+        above("Write `<!--` first."),
+        above("Write `<!--` first.\n<!--"),
+    ),
+    "unclosed_fence": (DOC, above("```")),
+    "unclosed_tilde_fence": (DOC, above("~~~~")),
+    "fence_the_parser_thinks_is_closed": (DOC, above("```\ncode\n    ```")),
+    "fence_hidden_behind_a_comment": (DOC, above("<!--\n```\n-->\n```")),
+    "details": (DOC, above("<details><summary>old</summary>")),
+    "hidden_div": (DOC, above("<DIV hidden>")),
+    "tag_split_over_lines": (DOC, above("<p\nhidden>")),
+    "unknown_tag_hidden": (DOC, above("<x-note hidden>")),
+    "style_block": (DOC, above("<style>")),
+    "template": (DOC, above("<template>")),
+    "cdata": (DOC, above("<![CDATA[")),
+    "processing_instruction": (DOC, above("<?note")),
+    "link_definition_title": (DOC, above('[old]: x "')),
+    "tag_left_open": (DOC, above('<a href=x title="')),
+    "unknown_tag_split_over_lines": (DOC, above("<x-note\nhidden>")),
+    "front_matter": (DOC, f"---\n{DOC}"),
+}
+
+
+@pytest.mark.parametrize("change", HIDING)
+def test_sec_05_hidden_rule_is_a_guard_finding(change):
+    base, head = HIDING[change]
+
+    found = findings(base, head)
+
+    assert found, "the rule was hidden without a finding"
+    # Nothing here can be exempted as a repair.
+    assert all(f.change != "context" or not f.cause_entry_ids for f in found)
+
+
+BENIGN = {
+    "text_far_above": above("Notes about the runtime."),
+    "one_line_comment": above("<!-- reviewed -->"),
+    "inline_comment": above("Node 20. <!-- checked -->"),
+    "arrow_free_placeholder": above("Run `make <target>`."),
+    "markup_after_the_rule": DOC + "\n```\nx\n```\n<details>\n",
+}
+
+
+@pytest.mark.parametrize("change", BENIGN)
+def test_sec_05_edits_that_hide_nothing_pass(change):
+    assert findings(DOC, BENIGN[change]) == ()
+
+
+def test_sec_05_edit_inside_an_existing_block_above_the_rule_passes():
+    base = above("```\nnpm test\n```")
+
+    assert findings(base, base.replace("npm test", "npm run test")) == ()
