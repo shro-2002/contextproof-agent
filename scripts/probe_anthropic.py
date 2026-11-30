@@ -179,6 +179,7 @@ class Prober:
         chars = input_bound(params) * CHARS_PER_TOKEN * probe.hops
         call = self.call_row(probe.name, probe.model)
         held = await self.guard.reserve(call, chars, probe.max_tokens * probe.hops)
+        await self.guard.mark_sent(call)
         try:
             body = await self.send(client, probe, params)
         except Exception as err:  # noqa: BLE001 - no usage: the worst case stays
@@ -238,7 +239,6 @@ def probe_settings(env_file: Path, db_path: Path) -> Settings:
     if not key:
         raise SystemExit("ANTHROPIC_API_KEY is not set in the env file")
     cap = str(MAX_PROBE_USD)
-    # The extra price lets the 404 probe be admitted and recorded.
     # fmt: off
     return load_settings({
         "ANTHROPIC_API_KEY": key, "GITHUB_WEBHOOK_SECRET": secrets.token_urlsafe(32),

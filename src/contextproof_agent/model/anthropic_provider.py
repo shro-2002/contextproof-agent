@@ -1,7 +1,7 @@
 """The Anthropic adapter and the only module that imports the model SDK (MPI section 5.1).
 
-One attempt per request; the only second request is the refusal retry. A failed but billed call
-carries `context["usage"]`. The raw body is read so `stop_reason` comes first (ADR-025).
+One attempt per request; the only second request is the refusal retry, on its own ledger row. A
+failed but billed call carries `context["usage"]`. The raw body keeps `stop_reason` first.
 """
 
 import logging
@@ -23,7 +23,8 @@ from contextproof_agent.domain.errors import (
     ModelRetryableError,
     ModelSchemaError,
 )
-from contextproof_agent.model.pricing import cost_usd, price_for
+from contextproof_agent.model.dispatch import mark_dispatched, reserve_retry
+from contextproof_agent.model.pricing import SERVER_FALLBACK_MODELS, cost_usd, price_for
 from contextproof_agent.model.prompts import SYSTEM_PROMPTS, render_envelope
 from contextproof_agent.model.provider import (
     ClassifyOutput,
@@ -35,7 +36,7 @@ from contextproof_agent.model.provider import (
     VerifyRequest,
     VerifyResult,
 )
-from contextproof_agent.model.registry import MAX_OUTPUT_TOKENS, SERVER_FALLBACK_MODELS
+from contextproof_agent.model.registry import MAX_OUTPUT_TOKENS
 from contextproof_agent.model.replay_provider import (
     MODEL_ID_PATTERN,
     TRUNCATED,
@@ -53,7 +54,6 @@ TRUNCATED_STOPS = frozenset({"max_tokens", "model_context_window_exceeded"})
 RETRYABLE_STATUSES = frozenset({408, 409, 429})
 FIRST_SERVER_ERROR = 500  # 5xx and connection failures are retryable too
 CACHE_FIELDS = ("cache_creation_input_tokens", "cache_read_input_tokens")
-INVALID = -1  # what `reported_usage` replaces with the estimate
 
 logger = logging.getLogger(__name__)
 
@@ -139,17 +139,6 @@ def billed_usage(body: dict, requested: str, extra: Mapping) -> ModelUsage:
     return reported_usage("anthropic", answered, tokens_in, tokens_out, cost)
 
 
-def _plus(first: float, second: float) -> float:
-    return first + second if min(first, second) >= 0 else INVALID
-
-
-def _combined(first: ModelUsage, second: ModelUsage) -> ModelUsage:
-    """Both attempts of a retried call, under the model that answered last."""
-    names = ("input_tokens", "output_tokens", "cost_usd")
-    sums = (_plus(getattr(first, name), getattr(second, name)) for name in names)
-    return reported_usage(second.provider, second.model, *sums)
-
-
 def _billed[ErrorT: ModelError](error: ErrorT, usage: ModelUsage) -> ErrorT:
     error.context["usage"] = usage
     return error
@@ -196,6 +185,7 @@ def _typed_error(err: anthropic.APIError, secrets: tuple[str, ...]) -> ModelErro
 class AnthropicProvider:
     name = "anthropic"
     supports: frozenset[Role] = frozenset({"classify", "verify"})
+    marks_dispatch = True  # each request awaits `mark_dispatched` itself
 
     def __init__(self, settings: Settings, egress: EgressClient, audit: AuditLog) -> None:
         if settings.anthropic_api_key is None:
@@ -243,13 +233,9 @@ class AnthropicProvider:
                 raise
             first = refused.context["usage"]
         logger.warning("%s refused the %s request; one retry with %s", model, role, other)
-        try:
-            output, usage = await self._attempt(role, req, other, timeout_s)
-        except ModelError as err:
-            if second := err.context.get("usage"):
-                err.context["usage"] = _combined(first, second)
-            raise
-        return output, _combined(first, usage)
+        # Settles the refused attempt; from here only the retry's usage is reported.
+        await reserve_retry(other, first)
+        return await self._attempt(role, req, other, timeout_s)
 
     def _retry_model(self, role: Role, model: str) -> str | None:
         """The other role's model, when this one has no server fallback (MPI section 5.1)."""
@@ -272,6 +258,7 @@ class AnthropicProvider:
         efforts = {"classify": settings.classifier_effort, "verify": settings.verifier_effort}
         fallback = model in SERVER_FALLBACK_MODELS
         params = request_params(role, req, model, fallback=fallback, effort=efforts[role])
+        await mark_dispatched()
         try:
             body = await send_raw(client, params)
         except anthropic.APIError as err:

@@ -16,6 +16,7 @@ import pytest
 from contextproof_agent.cli import EXIT_CONFIG, main
 from contextproof_agent.config import load_settings
 from contextproof_agent.domain.errors import (
+    BudgetExceeded,
     ConfigError,
     ModelOutputTruncated,
     ModelPermanentError,
@@ -26,6 +27,7 @@ from contextproof_agent.domain.errors import (
 from contextproof_agent.domain.models import Label
 from contextproof_agent.model import registry
 from contextproof_agent.model.anthropic_provider import AnthropicProvider
+from contextproof_agent.model.ledger import BudgetGuard
 from contextproof_agent.model.prompts import SYSTEM_PROMPTS, render_envelope
 from contextproof_agent.model.provider import ClassifyOutput
 from contextproof_agent.model.registry import (
@@ -528,7 +530,8 @@ async def test_refusal_policy_by_capability_not_role(settings, role, classifier,
     assert [body["model"] for body in stub.bodies] == [asked, other]
     assert ("fallbacks" in stub.bodies[1]) == (other == SONNET)
     assert result.usage.model == other
-    assert (result.usage.input_tokens, result.usage.output_tokens) == (2 * INPUT, 2 * OUTPUT)
+    # The first attempt has its own ledger row, so only the retry is reported.
+    assert (result.usage.input_tokens, result.usage.output_tokens) == (INPUT, OUTPUT)
     assert result.request_hash == request_hash(role, asked, req.payload)
     replayed = await getattr(ReplayProvider(config.replay_dir), role)(req, model=asked, timeout_s=1)
     assert replayed.usage.model == f"replay of {other}"
@@ -552,7 +555,7 @@ async def test_refusal_without_retry_raises(settings, asked, other):
 
 
 @pytest.mark.parametrize("category", [None, "cyber"])
-async def test_refusal_surviving_the_retry_raises_with_summed_usage(settings, category):
+async def test_refusal_surviving_the_retry_reports_the_retry_only(settings, category):
     config = settings(CPA_CLASSIFIER_MODEL=HAIKU, CPA_VERIFIER_MODEL=SONNET)
     stub = Stub(refusal(HAIKU), refusal(SONNET, category))
 
@@ -561,13 +564,15 @@ async def test_refusal_surviving_the_retry_raises_with_summed_usage(settings, ca
 
     assert caught.value.category == category
     usage = caught.value.context["usage"]
-    assert (usage.model, usage.input_tokens) == (SONNET, 2 * INPUT)
-    assert usage.cost_usd == pytest.approx(usd(HAIKU_PRICE) + usd(SONNET_PRICE))
+    assert (usage.model, usage.input_tokens) == (SONNET, INPUT)
+    assert usage.cost_usd == pytest.approx(usd(SONNET_PRICE))
 
 
 async def test_failed_retry_keeps_the_reservation(settings, db, audit, job_id):
-    """The retry may have been billed, so the ledger keeps at least the estimate."""
-    config = settings(CPA_CLASSIFIER_MODEL=HAIKU, CPA_VERIFIER_MODEL=SONNET)
+    """The retry may have been billed, so its own row keeps its estimate."""
+    config = settings(
+        CPA_CLASSIFIER_MODEL=HAIKU, CPA_VERIFIER_MODEL=SONNET, CPA_MAX_RUN_COST_USD="2"
+    )
     stub = Stub(refusal(HAIKU), (529, error_body("overloaded")))
     provider = MeteredProvider(provider_for(config, stub), db, audit, config)
     req = classify_request("e1", run_id=job_id)
@@ -575,9 +580,118 @@ async def test_failed_retry_keeps_the_reservation(settings, db, audit, job_id):
     with pytest.raises(ModelRetryableError):
         await call(provider, model=HAIKU, req=req)
 
+    first, retry = await ledger(db)
+    assert (first["outcome"], first["model"]) == ("refusal", HAIKU)
+    assert first["cost_usd"] == pytest.approx(usd(HAIKU_PRICE))
+    assert (retry["outcome"], retry["model"]) == ("retryable_error", SONNET)
+    assert (retry["dispatched"], retry["input_tokens"]) == (1, 0)
+    assert retry["cost_usd"] == pytest.approx(expected_estimate(req, SONNET))
+
+
+# --- dispatch states (ADR-025) -------------------------------------------------------------
+
+
+def watching(db, *replies):
+    """A stub that records the ledger as it stands while each request is being sent."""
+    stub, seen = Stub(*replies), []
+
+    async def handler(request):
+        seen.append(await ledger(db))
+        return stub(request)
+
+    egress = EgressClient(DEFAULT_ALLOWED_HOSTS, transport=httpx.MockTransport(handler))
+    return stub, seen, egress
+
+
+def metered(config, egress, db, audit) -> MeteredProvider:
+    inner = AnthropicProvider.from_settings(config, egress=egress, audit=audit)
+    return MeteredProvider(inner, db, audit, config)
+
+
+def states(rows) -> list[tuple]:
+    return [(row["model"], row["outcome"], row["dispatched"]) for row in rows]
+
+
+async def test_dispatched_flag_set_before_send(settings, db, audit, job_id):
+    config = settings(CPA_MAX_RUN_COST_USD="2")
+    _, seen, egress = watching(db, message(HAIKU))
+    provider = metered(config, egress, db, audit)
+
+    await call(provider, model=HAIKU, req=classify_request("e1", run_id=job_id))
+
+    assert AnthropicProvider.marks_dispatch is True
+    assert states(seen[0]) == [(HAIKU, "reserved", 1)]
+    assert states(await ledger(db)) == [(HAIKU, "ok", 1)]
+
+
+async def test_refusal_retry_gets_its_own_dispatched_row(settings, db, audit, job_id):
+    config = settings(
+        CPA_CLASSIFIER_MODEL=HAIKU, CPA_VERIFIER_MODEL=SONNET, CPA_MAX_RUN_COST_USD="2"
+    )
+    _, seen, egress = watching(db, refusal(HAIKU), message(SONNET))
+    provider = metered(config, egress, db, audit)
+
+    result = await call(provider, model=HAIKU, req=classify_request("e1", run_id=job_id))
+
+    assert states(seen[0]) == [(HAIKU, "reserved", 1)]
+    assert states(seen[1]) == [(HAIKU, "refusal", 1), (SONNET, "reserved", 1)]
+    first, retry = await ledger(db)
+    assert states([first, retry]) == [(HAIKU, "refusal", 1), (SONNET, "ok", 1)]
+    # Each attempt is counted once.
+    assert first["cost_usd"] == pytest.approx(usd(HAIKU_PRICE))
+    assert retry["cost_usd"] == result.usage.cost_usd == pytest.approx(usd(SONNET_PRICE))
+    assert (retry["input_tokens"], retry["output_tokens"]) == (INPUT, OUTPUT)
+
+
+async def test_retry_not_admitted_is_not_sent(settings, db, audit, job_id):
+    """Room for the Haiku call, none for two Sonnet attempts."""
+    config = settings(
+        CPA_CLASSIFIER_MODEL=HAIKU, CPA_VERIFIER_MODEL=SONNET, CPA_MAX_RUN_COST_USD="0.05"
+    )
+    stub, _, egress = watching(db, refusal(HAIKU))
+    provider = metered(config, egress, db, audit)
+
+    with pytest.raises(BudgetExceeded):
+        await call(provider, model=HAIKU, req=classify_request("e1", run_id=job_id))
+
+    assert len(stub.sent) == 1
+    first, retry = await ledger(db)
+    assert (first["outcome"], first["cost_usd"]) == ("refusal", pytest.approx(usd(HAIKU_PRICE)))
+    assert (retry["outcome"], retry["cost_usd"]) == ("budget_exceeded", 0)
+
+
+async def test_nothing_sent_when_the_reservation_is_lost(settings, db, audit, job_id, monkeypatch):
+    async def lost(self, ledger_call):
+        raise ModelPermanentError("model call reservation is no longer held")
+
+    monkeypatch.setattr(BudgetGuard, "mark_sent", lost)
+    config = settings()
+    stub, _, egress = watching(db, message(HAIKU))
+    provider = metered(config, egress, db, audit)
+
+    with pytest.raises(ModelPermanentError, match="no longer held"):
+        await call(provider, model=HAIKU, req=classify_request("e1", run_id=job_id))
+
+    assert stub.sent == []
+
+
+async def test_failure_before_send_releases_the_reservation(
+    settings, db, audit, job_id, monkeypatch
+):
+    def broken(*args, **kwargs):
+        raise RuntimeError("cannot build the request")
+
+    monkeypatch.setattr("contextproof_agent.model.anthropic_provider.request_params", broken)
+    config = settings()
+    stub, _, egress = watching(db)
+    provider = metered(config, egress, db, audit)
+
+    with pytest.raises(RuntimeError):
+        await call(provider, model=HAIKU, req=classify_request("e1", run_id=job_id))
+
     (row,) = await ledger(db)
-    assert row["outcome"] == "retryable_error"
-    assert row["cost_usd"] == pytest.approx(expected_estimate(req, HAIKU))
+    assert (row["dispatched"], row["cost_usd"]) == (0, 0)
+    assert stub.sent == []
 
 
 # --- stop reason and effort ----------------------------------------------------------------
