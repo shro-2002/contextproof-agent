@@ -12,6 +12,7 @@ from tests.unit.pipeline.test_repair import (
     ANCHOR,
     DEMO_AGENTS,
     DEMO_REPAIRS,
+    RENAMES_ONLY,
     answer,
     bundle_of,
     demo,
@@ -416,7 +417,7 @@ async def test_hand_edit_true_at_head_is_no_finding():
     assert [v.reason_code for v in output.final_verdicts] == ["EDITED_IN_PR"]
 
 
-HEADING_LESS = DEMO_AGENTS.replace("# Agent guide\n", "").replace("## Testing\n", "")
+HEADING_LESS = RENAMES_ONLY.replace("# Agent guide\n", "").replace("## Testing\n", "")
 HEADING_LESS = HEADING_LESS.replace("## Layout\n", "").replace("## Rules\n", "")
 HEADING_LESS = HEADING_LESS.replace("## Style\n", "")
 
@@ -428,7 +429,7 @@ async def exempted_plan(head_agents: str, agents: str = HEADING_LESS) -> tuple:
 
 
 async def test_guard_ignores_code_built_repair_in_same_section():
-    for agents in (HEADING_LESS, DEMO_AGENTS):
+    for agents in (HEADING_LESS, RENAMES_ONLY):
         ctx, output = await exempted_plan(repaired_text(agents), agents)
 
         assert {f.rule_id for f in extracted(ctx).guard_findings} == {"SEC-1", "ENV-1"}
@@ -443,7 +444,8 @@ async def test_guard_ignores_code_built_repair_in_same_section():
 
 async def test_guard_exemption_requires_exact_code_built_text():
     repaired = repaired_text(HEADING_LESS)
-    one_word_more = repaired.replace("- Use Node 20", "- Please use Node 20")
+    one_word_more = repaired.replace("- HTTP handlers", "- All HTTP handlers")
+    assert one_word_more != repaired
     exception = repaired.replace(
         "- Never commit `.env` files.",
         "- Never commit `.env` files.\n- Except in demos.",
@@ -456,9 +458,9 @@ async def test_guard_exemption_requires_exact_code_built_text():
 
 
 async def test_guard_heading_change_stays_a_finding():
-    head_agents = repaired_text(DEMO_AGENTS).replace("## Rules", "## Deprecated")
+    head_agents = repaired_text(RENAMES_ONLY).replace("## Rules", "## Deprecated")
 
-    ctx, output = await exempted_plan(head_agents, DEMO_AGENTS)
+    ctx, output = await exempted_plan(head_agents, RENAMES_ONLY)
 
     assert output.effective_guard_findings == extracted(ctx).guard_findings
     assert {f.detail for f in output.effective_guard_findings} == {

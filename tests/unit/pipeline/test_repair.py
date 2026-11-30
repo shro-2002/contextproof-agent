@@ -200,6 +200,8 @@ DEMO_AGENTS = """# Agent guide
 ## Style
 - Commit messages follow Conventional Commits.
 """
+# Without the Node entry only renames sit next to the rules; a version change is never exempt.
+RENAMES_ONLY = DEMO_AGENTS.replace("- Use Node 18 (see `.nvmrc`).\n", "")
 DEMO_REPAIRS = (
     ("npm run test:unit", "npm run test"),
     ("HTTP handlers live in `src/api/`", "HTTP handlers live in `src/routes/`"),

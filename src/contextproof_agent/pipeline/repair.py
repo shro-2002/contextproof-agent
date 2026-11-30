@@ -196,7 +196,10 @@ def exempt_guard_findings(
 
     `line:<n>` causes are never entry ids, so they always keep their finding.
     """
-    proven = {i for pair in verified for i in (pair.base_entry_id, pair.head_entry_id)}
+    # Only renames excuse a change. A version token reads `tool=number` (LLD section 5.1);
+    # no path or script contains "=".
+    renames = [v for v in verified if not any("=" in swap.old for swap in v.substitutions)]
+    proven = {i for pair in renames for i in (pair.base_entry_id, pair.head_entry_id)}
     effective: list[GuardFinding] = []
     exempted: list[GuardFinding] = []
     for finding in findings:
