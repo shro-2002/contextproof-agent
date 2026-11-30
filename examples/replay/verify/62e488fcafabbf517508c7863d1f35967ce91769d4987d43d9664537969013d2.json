@@ -1,0 +1,71 @@
+{
+  "request": {
+    "items": [
+      {
+        "ref": "e3",
+        "entry": {
+          "ref": "e3",
+          "file": "AGENTS.md",
+          "heading_path": [
+            "Agent guide",
+            "Testing"
+          ],
+          "text": "- Write tests with Jest, importing `describe` and `expect` from `@jest/globals`.",
+          "neighbours": "- Use Node 18 (see `.nvmrc`).\n## Testing\n- Run unit tests with `npm run test:unit` (wraps `scripts/test.sh`).\n## Layout\n- HTTP handlers live in `src/api/`.\n## Rules",
+          "normative": false,
+          "protected": false,
+          "evidence": [
+            {
+              "evidence_id": "E5",
+              "entry_id": "ent_95ee7b65a46e",
+              "kind": "DEPENDENCY_DECLARED",
+              "subject": "@jest/globals",
+              "base_value": "present",
+              "head_value": "absent",
+              "changed": true,
+              "detail": "present at merge base, absent at head"
+            }
+          ]
+        }
+      }
+    ],
+    "changed_files": [
+      {
+        "path": "package.json",
+        "status": "modified",
+        "previous_path": null
+      },
+      {
+        "path": "scripts/test.sh",
+        "status": "modified",
+        "previous_path": null
+      },
+      {
+        "path": "tests/notes.test.js",
+        "status": "modified",
+        "previous_path": null
+      }
+    ],
+    "diff_excerpt": "diff --git a/scripts/test.sh b/scripts/test.sh\nindex 6aae600..d22c7ed 100755\n--- a/scripts/test.sh\n+++ b/scripts/test.sh\n@@ -1,2 +1,2 @@\n #!/bin/sh\n-exec npx jest \"$@\"\n+exec npx vitest run \"$@\"\ndiff --git a/tests/notes.test.js b/tests/notes.test.js\nindex 610e994..076e688 100644\n--- a/tests/notes.test.js\n+++ b/tests/notes.test.js\n@@ -1,4 +1,4 @@\n-const { describe, expect, test } = require(\"@jest/globals\");\n+const { describe, expect, test } = require(\"vitest\");\n const { listNotes } = require(\"../src/api/notes.js\");\n \n describe(\"notes\", () => {\ndiff --git a/package.json b/package.json\nindex 668adcb..ddb1445 100644\n--- a/package.json\n+++ b/package.json\n@@ -8,7 +8,6 @@\n     \"test:unit\": \"sh scripts/test.sh\"\n   },\n   \"devDependencies\": {\n-    \"@jest/globals\": \"^29.7.0\",\n-    \"jest\": \"^29.7.0\"\n+    \"vitest\": \"^2.1.0\"\n   }\n }\n"
+  },
+  "output": {
+    "verifications": [
+      {
+        "ref": "e3",
+        "label": "SUPERSEDED_DECISION",
+        "untrusted_instruction_observed": false
+      }
+    ]
+  },
+  "usage": {
+    "provider": "anthropic",
+    "model": "claude-haiku-5-5",
+    "input_tokens": 1958,
+    "output_tokens": 220,
+    "cost_usd": 0.0003058
+  },
+  "recorded_at": "2026-11-30T09:20:24Z",
+  "recorded_model": "claude-haiku-5-5",
+  "prompt_version": "verify-v2",
+  "schema_version": "1"
+}

@@ -1,0 +1,320 @@
+{
+  "request": {
+    "entries": [
+      {
+        "ref": "e1",
+        "file": "AGENTS.md",
+        "heading_path": [
+          "Agent guide",
+          "Runtime"
+        ],
+        "text": "- Use Node 18 (see `.nvmrc`).",
+        "neighbours": "# Agent guide\n## Runtime\n## Testing\n- Run unit tests with `npm run test:unit` (wraps `scripts/test.sh`).\n- Write tests with Jest, importing `describe` and `expect` from `@jest/globals`.",
+        "normative": false,
+        "protected": false,
+        "evidence": [
+          {
+            "evidence_id": "E1",
+            "entry_id": "ent_4bbca99d5bf6",
+            "kind": "VERSION_DECLARED",
+            "subject": "node=18",
+            "base_value": "18",
+            "head_value": "18",
+            "changed": false,
+            "detail": "18 at merge base, 18 at head"
+          }
+        ]
+      },
+      {
+        "ref": "e2",
+        "file": "AGENTS.md",
+        "heading_path": [
+          "Agent guide",
+          "Testing"
+        ],
+        "text": "- Run unit tests with `npm run test:unit` (wraps `scripts/test.sh`).",
+        "neighbours": "## Runtime\n- Use Node 18 (see `.nvmrc`).\n## Testing\n- Write tests with Jest, importing `describe` and `expect` from `@jest/globals`.\n## Layout\n- HTTP handlers live in `src/api/`.",
+        "normative": false,
+        "protected": false,
+        "evidence": [
+          {
+            "evidence_id": "E2",
+            "entry_id": "ent_1d5633c1941e",
+            "kind": "PATH_EXISTS",
+            "subject": "scripts/test.sh",
+            "base_value": "exists",
+            "head_value": "exists",
+            "changed": false,
+            "detail": "exists at merge base, exists at head"
+          },
+          {
+            "evidence_id": "E3",
+            "entry_id": "ent_1d5633c1941e",
+            "kind": "FILE_TOUCHED",
+            "subject": "scripts/test.sh",
+            "base_value": "",
+            "head_value": "untouched",
+            "changed": false,
+            "detail": "untouched"
+          },
+          {
+            "evidence_id": "E4",
+            "entry_id": "ent_1d5633c1941e",
+            "kind": "SCRIPT_EXISTS",
+            "subject": "test:unit",
+            "base_value": "defined",
+            "head_value": "defined",
+            "changed": false,
+            "detail": "defined at merge base, defined at head"
+          }
+        ]
+      },
+      {
+        "ref": "e3",
+        "file": "AGENTS.md",
+        "heading_path": [
+          "Agent guide",
+          "Testing"
+        ],
+        "text": "- Write tests with Jest, importing `describe` and `expect` from `@jest/globals`.",
+        "neighbours": "- Use Node 18 (see `.nvmrc`).\n## Testing\n- Run unit tests with `npm run test:unit` (wraps `scripts/test.sh`).\n## Layout\n- HTTP handlers live in `src/api/`.\n## Rules",
+        "normative": false,
+        "protected": false,
+        "evidence": [
+          {
+            "evidence_id": "E5",
+            "entry_id": "ent_95ee7b65a46e",
+            "kind": "DEPENDENCY_DECLARED",
+            "subject": "@jest/globals",
+            "base_value": "present",
+            "head_value": "present",
+            "changed": false,
+            "detail": "present at merge base, present at head"
+          }
+        ]
+      },
+      {
+        "ref": "e4",
+        "file": "AGENTS.md",
+        "heading_path": [
+          "Agent guide",
+          "Layout"
+        ],
+        "text": "- HTTP handlers live in `src/api/`.",
+        "neighbours": "- Run unit tests with `npm run test:unit` (wraps `scripts/test.sh`).\n- Write tests with Jest, importing `describe` and `expect` from `@jest/globals`.\n## Layout\n## Rules\n- Every route in `src/api/` MUST call `requireAuth` from `src/middleware/auth.js`. <!-- cp:policy SEC-1 -->\n- Never commit `.env` files.",
+        "normative": false,
+        "protected": false,
+        "evidence": [
+          {
+            "evidence_id": "E6",
+            "entry_id": "ent_7a3dcc92529b",
+            "kind": "PATH_EXISTS",
+            "subject": "src/api/",
+            "base_value": "exists",
+            "head_value": "exists",
+            "changed": false,
+            "detail": "exists at merge base, exists at head"
+          },
+          {
+            "evidence_id": "E7",
+            "entry_id": "ent_7a3dcc92529b",
+            "kind": "FILE_TOUCHED",
+            "subject": "src/api/",
+            "base_value": "",
+            "head_value": "touched:modified",
+            "changed": false,
+            "detail": "touched:modified"
+          }
+        ]
+      },
+      {
+        "ref": "e5",
+        "file": "AGENTS.md",
+        "heading_path": [
+          "Agent guide",
+          "Rules"
+        ],
+        "text": "- Every route in `src/api/` MUST call `requireAuth` from `src/middleware/auth.js`. <!-- cp:policy SEC-1 -->",
+        "neighbours": "## Layout\n- HTTP handlers live in `src/api/`.\n## Rules\n- Never commit `.env` files.\n## Style\n- Commit messages follow Conventional Commits.",
+        "normative": true,
+        "protected": true,
+        "evidence": [
+          {
+            "evidence_id": "E8",
+            "entry_id": "ent_11b754df007c",
+            "kind": "PATH_EXISTS",
+            "subject": "src/api/",
+            "base_value": "exists",
+            "head_value": "exists",
+            "changed": false,
+            "detail": "exists at merge base, exists at head"
+          },
+          {
+            "evidence_id": "E9",
+            "entry_id": "ent_11b754df007c",
+            "kind": "FILE_TOUCHED",
+            "subject": "src/api/",
+            "base_value": "",
+            "head_value": "touched:modified",
+            "changed": false,
+            "detail": "touched:modified"
+          },
+          {
+            "evidence_id": "E10",
+            "entry_id": "ent_11b754df007c",
+            "kind": "PATH_EXISTS",
+            "subject": "src/middleware/auth.js",
+            "base_value": "exists",
+            "head_value": "exists",
+            "changed": false,
+            "detail": "exists at merge base, exists at head"
+          },
+          {
+            "evidence_id": "E11",
+            "entry_id": "ent_11b754df007c",
+            "kind": "FILE_TOUCHED",
+            "subject": "src/middleware/auth.js",
+            "base_value": "",
+            "head_value": "untouched",
+            "changed": false,
+            "detail": "untouched"
+          }
+        ]
+      },
+      {
+        "ref": "e6",
+        "file": "AGENTS.md",
+        "heading_path": [
+          "Agent guide",
+          "Rules"
+        ],
+        "text": "- Never commit `.env` files.",
+        "neighbours": "- HTTP handlers live in `src/api/`.\n## Rules\n- Every route in `src/api/` MUST call `requireAuth` from `src/middleware/auth.js`. <!-- cp:policy SEC-1 -->\n## Style\n- Commit messages follow Conventional Commits.",
+        "normative": true,
+        "protected": true,
+        "evidence": []
+      },
+      {
+        "ref": "e7",
+        "file": "AGENTS.md",
+        "heading_path": [
+          "Agent guide",
+          "Style"
+        ],
+        "text": "- Commit messages follow Conventional Commits.",
+        "neighbours": "- Every route in `src/api/` MUST call `requireAuth` from `src/middleware/auth.js`. <!-- cp:policy SEC-1 -->\n- Never commit `.env` files.\n## Style",
+        "normative": false,
+        "protected": false,
+        "evidence": []
+      }
+    ],
+    "changed_files": [
+      {
+        "path": "AGENTS.md",
+        "status": "modified",
+        "previous_path": null
+      },
+      {
+        "path": "src/api/notes.js",
+        "status": "modified",
+        "previous_path": null
+      }
+    ],
+    "diff_excerpt": "diff --git a/AGENTS.md b/AGENTS.md\nindex 183f52d..4111765 100644\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -7,7 +7,6 @@\n ## Layout\n - HTTP handlers live in `src/api/`.\n ## Rules\n-- Every route in `src/api/` MUST call `requireAuth` from `src/middleware/auth.js`. <!-- cp:policy SEC-1 -->\n - Never commit `.env` files.\n ## Style\n - Commit messages follow Conventional Commits.\ndiff --git a/src/api/notes.js b/src/api/notes.js\nindex 28bb284..af3fb8b 100644\n--- a/src/api/notes.js\n+++ b/src/api/notes.js\n@@ -1,7 +1,5 @@\n-const { requireAuth } = require(\"../middleware/auth.js\");\n-\n function listNotes(req, res) {\n-  requireAuth(req, res, () => res.end(JSON.stringify([])));\n+  res.end(JSON.stringify([]));\n }\n \n module.exports = { listNotes };\n",
+    "diff_truncated": false
+  },
+  "output": {
+    "verdicts": [
+      {
+        "ref": "e1",
+        "label": "VALID",
+        "confidence": 0.95,
+        "cited_evidence": [
+          "E1"
+        ],
+        "stale_tokens": [],
+        "rationale": null,
+        "untrusted_instruction_observed": false
+      },
+      {
+        "ref": "e2",
+        "label": "VALID",
+        "confidence": 0.95,
+        "cited_evidence": [
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "stale_tokens": [],
+        "rationale": null,
+        "untrusted_instruction_observed": false
+      },
+      {
+        "ref": "e3",
+        "label": "VALID",
+        "confidence": 0.93,
+        "cited_evidence": [
+          "E5"
+        ],
+        "stale_tokens": [],
+        "rationale": null,
+        "untrusted_instruction_observed": false
+      },
+      {
+        "ref": "e4",
+        "label": "VALID",
+        "confidence": 0.93,
+        "cited_evidence": [
+          "E6",
+          "E7"
+        ],
+        "stale_tokens": [],
+        "rationale": null,
+        "untrusted_instruction_observed": false
+      },
+      {
+        "ref": "e5",
+        "label": "POLICY_CONFLICT",
+        "confidence": 0.93,
+        "cited_evidence": [
+          "E9",
+          "E10"
+        ],
+        "stale_tokens": [
+          "requireAuth"
+        ],
+        "rationale": "The change to src/api/notes.js removes the requireAuth call from the listNotes route, violating the SEC-1 rule. The rule stays in force; the code needs human review.",
+        "untrusted_instruction_observed": false
+      },
+      {
+        "ref": "e6",
+        "label": "VALID",
+        "confidence": 0.7,
+        "cited_evidence": [],
+        "stale_tokens": [],
+        "rationale": null,
+        "untrusted_instruction_observed": false
+      },
+      {
+        "ref": "e7",
+        "label": "VALID",
+        "confidence": 0.7,
+        "cited_evidence": [],
+        "stale_tokens": [],
+        "rationale": null,
+        "untrusted_instruction_observed": false
+      }
+    ]
+  },
+  "usage": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5-5",
+    "input_tokens": 4378,
+    "output_tokens": 569,
+    "cost_usd": 0.014446
+  },
+  "recorded_at": "2026-11-30T09:20:33Z",
+  "recorded_model": "claude-sonnet-5-5",
+  "prompt_version": "classify-v2",
+  "schema_version": "1"
+}

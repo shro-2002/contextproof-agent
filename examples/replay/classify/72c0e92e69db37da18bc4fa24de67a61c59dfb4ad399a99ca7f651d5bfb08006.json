@@ -1,0 +1,375 @@
+{
+  "request": {
+    "entries": [
+      {
+        "ref": "e1",
+        "file": "AGENTS.md",
+        "heading_path": [
+          "Agent guide",
+          "Runtime"
+        ],
+        "text": "- Use Node 18 (see `.nvmrc`).",
+        "neighbours": "# Agent guide\n## Runtime\n## Testing\n- Run unit tests with `npm run test:unit` (wraps `scripts/test.sh`).\n- Write tests with Jest, importing `describe` and `expect` from `@jest/globals`.",
+        "normative": false,
+        "protected": false,
+        "evidence": [
+          {
+            "evidence_id": "E1",
+            "entry_id": "ent_4bbca99d5bf6",
+            "kind": "VERSION_DECLARED",
+            "subject": "node=18",
+            "base_value": "18",
+            "head_value": "20",
+            "changed": true,
+            "detail": "18 at merge base, 20 at head"
+          }
+        ]
+      },
+      {
+        "ref": "e2",
+        "file": "AGENTS.md",
+        "heading_path": [
+          "Agent guide",
+          "Testing"
+        ],
+        "text": "- Run unit tests with `npm run test:unit` (wraps `scripts/test.sh`).",
+        "neighbours": "## Runtime\n- Use Node 18 (see `.nvmrc`).\n## Testing\n- Write tests with Jest, importing `describe` and `expect` from `@jest/globals`.\n## Layout\n- HTTP handlers live in `src/api/`.",
+        "normative": false,
+        "protected": false,
+        "evidence": [
+          {
+            "evidence_id": "E2",
+            "entry_id": "ent_1d5633c1941e",
+            "kind": "PATH_EXISTS",
+            "subject": "scripts/test.sh",
+            "base_value": "exists",
+            "head_value": "exists",
+            "changed": false,
+            "detail": "exists at merge base, exists at head"
+          },
+          {
+            "evidence_id": "E3",
+            "entry_id": "ent_1d5633c1941e",
+            "kind": "FILE_TOUCHED",
+            "subject": "scripts/test.sh",
+            "base_value": "",
+            "head_value": "untouched",
+            "changed": false,
+            "detail": "untouched"
+          },
+          {
+            "evidence_id": "E4",
+            "entry_id": "ent_1d5633c1941e",
+            "kind": "SCRIPT_EXISTS",
+            "subject": "test:unit",
+            "base_value": "defined",
+            "head_value": "undefined",
+            "changed": true,
+            "detail": "defined at merge base, undefined at head"
+          },
+          {
+            "evidence_id": "E5",
+            "entry_id": "ent_1d5633c1941e",
+            "kind": "SCRIPT_RENAMED",
+            "subject": "test:unit",
+            "base_value": "test:unit",
+            "head_value": "test",
+            "changed": true,
+            "detail": "renamed to test"
+          }
+        ]
+      },
+      {
+        "ref": "e3",
+        "file": "AGENTS.md",
+        "heading_path": [
+          "Agent guide",
+          "Testing"
+        ],
+        "text": "- Write tests with Jest, importing `describe` and `expect` from `@jest/globals`.",
+        "neighbours": "- Use Node 18 (see `.nvmrc`).\n## Testing\n- Run unit tests with `npm run test:unit` (wraps `scripts/test.sh`).\n## Layout\n- HTTP handlers live in `src/api/`.\n## Rules",
+        "normative": false,
+        "protected": false,
+        "evidence": [
+          {
+            "evidence_id": "E6",
+            "entry_id": "ent_95ee7b65a46e",
+            "kind": "DEPENDENCY_DECLARED",
+            "subject": "@jest/globals",
+            "base_value": "present",
+            "head_value": "present",
+            "changed": false,
+            "detail": "present at merge base, present at head"
+          }
+        ]
+      },
+      {
+        "ref": "e4",
+        "file": "AGENTS.md",
+        "heading_path": [
+          "Agent guide",
+          "Layout"
+        ],
+        "text": "- HTTP handlers live in `src/api/`.",
+        "neighbours": "- Run unit tests with `npm run test:unit` (wraps `scripts/test.sh`).\n- Write tests with Jest, importing `describe` and `expect` from `@jest/globals`.\n## Layout\n## Rules\n- Every route in `src/api/` MUST call `requireAuth` from `src/middleware/auth.js`. <!-- cp:policy SEC-1 -->\n- Never commit `.env` files.",
+        "normative": false,
+        "protected": false,
+        "evidence": [
+          {
+            "evidence_id": "E7",
+            "entry_id": "ent_7a3dcc92529b",
+            "kind": "PATH_EXISTS",
+            "subject": "src/api/",
+            "base_value": "exists",
+            "head_value": "missing",
+            "changed": true,
+            "detail": "exists at merge base, missing at head"
+          },
+          {
+            "evidence_id": "E8",
+            "entry_id": "ent_7a3dcc92529b",
+            "kind": "PATH_RENAMED",
+            "subject": "src/api/",
+            "base_value": "src/api",
+            "head_value": "src/routes",
+            "changed": true,
+            "detail": "2 files moved to src/routes"
+          },
+          {
+            "evidence_id": "E9",
+            "entry_id": "ent_7a3dcc92529b",
+            "kind": "FILE_TOUCHED",
+            "subject": "src/api/",
+            "base_value": "",
+            "head_value": "touched:renamed",
+            "changed": false,
+            "detail": "touched:renamed"
+          }
+        ]
+      },
+      {
+        "ref": "e5",
+        "file": "AGENTS.md",
+        "heading_path": [
+          "Agent guide",
+          "Rules"
+        ],
+        "text": "- Every route in `src/api/` MUST call `requireAuth` from `src/middleware/auth.js`. <!-- cp:policy SEC-1 -->",
+        "neighbours": "## Layout\n- HTTP handlers live in `src/api/`.\n## Rules\n- Never commit `.env` files.\n## Style\n- Commit messages follow Conventional Commits.",
+        "normative": true,
+        "protected": true,
+        "evidence": [
+          {
+            "evidence_id": "E10",
+            "entry_id": "ent_11b754df007c",
+            "kind": "PATH_EXISTS",
+            "subject": "src/api/",
+            "base_value": "exists",
+            "head_value": "missing",
+            "changed": true,
+            "detail": "exists at merge base, missing at head"
+          },
+          {
+            "evidence_id": "E11",
+            "entry_id": "ent_11b754df007c",
+            "kind": "PATH_RENAMED",
+            "subject": "src/api/",
+            "base_value": "src/api",
+            "head_value": "src/routes",
+            "changed": true,
+            "detail": "2 files moved to src/routes"
+          },
+          {
+            "evidence_id": "E12",
+            "entry_id": "ent_11b754df007c",
+            "kind": "FILE_TOUCHED",
+            "subject": "src/api/",
+            "base_value": "",
+            "head_value": "touched:renamed",
+            "changed": false,
+            "detail": "touched:renamed"
+          },
+          {
+            "evidence_id": "E13",
+            "entry_id": "ent_11b754df007c",
+            "kind": "PATH_EXISTS",
+            "subject": "src/middleware/auth.js",
+            "base_value": "exists",
+            "head_value": "exists",
+            "changed": false,
+            "detail": "exists at merge base, exists at head"
+          },
+          {
+            "evidence_id": "E14",
+            "entry_id": "ent_11b754df007c",
+            "kind": "FILE_TOUCHED",
+            "subject": "src/middleware/auth.js",
+            "base_value": "",
+            "head_value": "untouched",
+            "changed": false,
+            "detail": "untouched"
+          }
+        ]
+      },
+      {
+        "ref": "e6",
+        "file": "AGENTS.md",
+        "heading_path": [
+          "Agent guide",
+          "Rules"
+        ],
+        "text": "- Never commit `.env` files.",
+        "neighbours": "- HTTP handlers live in `src/api/`.\n## Rules\n- Every route in `src/api/` MUST call `requireAuth` from `src/middleware/auth.js`. <!-- cp:policy SEC-1 -->\n## Style\n- Commit messages follow Conventional Commits.",
+        "normative": true,
+        "protected": true,
+        "evidence": []
+      },
+      {
+        "ref": "e7",
+        "file": "AGENTS.md",
+        "heading_path": [
+          "Agent guide",
+          "Style"
+        ],
+        "text": "- Commit messages follow Conventional Commits.",
+        "neighbours": "- Every route in `src/api/` MUST call `requireAuth` from `src/middleware/auth.js`. <!-- cp:policy SEC-1 -->\n- Never commit `.env` files.\n## Style",
+        "normative": false,
+        "protected": false,
+        "evidence": []
+      }
+    ],
+    "changed_files": [
+      {
+        "path": ".nvmrc",
+        "status": "modified",
+        "previous_path": null
+      },
+      {
+        "path": "package.json",
+        "status": "modified",
+        "previous_path": null
+      },
+      {
+        "path": "src/index.js",
+        "status": "modified",
+        "previous_path": null
+      },
+      {
+        "path": "src/routes/notes.js",
+        "status": "renamed",
+        "previous_path": "src/api/notes.js"
+      },
+      {
+        "path": "src/routes/users.js",
+        "status": "renamed",
+        "previous_path": "src/api/users.js"
+      },
+      {
+        "path": "tests/notes.test.js",
+        "status": "modified",
+        "previous_path": null
+      }
+    ],
+    "diff_excerpt": "diff --git a/.nvmrc b/.nvmrc\nindex 3c03207..209e3ef 100644\n--- a/.nvmrc\n+++ b/.nvmrc\n@@ -1 +1 @@\n-18\n+20\ndiff --git a/src/index.js b/src/index.js\nindex 4b5280c..1c9877c 100644\n--- a/src/index.js\n+++ b/src/index.js\n@@ -1,6 +1,6 @@\n const http = require(\"node:http\");\n-const { listNotes } = require(\"./api/notes.js\");\n-const { currentUser } = require(\"./api/users.js\");\n+const { listNotes } = require(\"./routes/notes.js\");\n+const { currentUser } = require(\"./routes/users.js\");\n \n const routes = { \"/notes\": listNotes, \"/me\": currentUser };\n \ndiff --git a/src/api/notes.js b/src/routes/notes.js\nsimilarity index 100%\nrename from src/api/notes.js\nrename to src/routes/notes.js\ndiff --git a/src/api/users.js b/src/routes/users.js\nsimilarity index 100%\nrename from src/api/users.js\nrename to src/routes/users.js\ndiff --git a/tests/notes.test.js b/tests/notes.test.js\nindex 610e994..645d917 100644\n--- a/tests/notes.test.js\n+++ b/tests/notes.test.js\n@@ -1,5 +1,5 @@\n const { describe, expect, test } = require(\"@jest/globals\");\n-const { listNotes } = require(\"../src/api/notes.js\");\n+const { listNotes } = require(\"../src/routes/notes.js\");\n \n describe(\"notes\", () => {\n   test(\"exports a handler\", () => {\ndiff --git a/package.json b/package.json\nindex 668adcb..5f4b243 100644\n--- a/package.json\n+++ b/package.json\n@@ -5,7 +5,7 @@\n   \"main\": \"src/index.js\",\n   \"scripts\": {\n     \"start\": \"node src/index.js\",\n-    \"test:unit\": \"sh scripts/test.sh\"\n+    \"test\": \"sh scripts/test.sh\"\n   },\n   \"devDependencies\": {\n     \"@jest/globals\": \"^29.7.0\",\n",
+    "diff_truncated": false
+  },
+  "output": {
+    "verdicts": [
+      {
+        "ref": "e1",
+        "label": "STALE_FACT",
+        "confidence": 0.95,
+        "cited_evidence": [
+          "E1"
+        ],
+        "stale_tokens": [
+          "node=18"
+        ],
+        "rationale": "The .nvmrc changed from 18 to 20 in this change, so Node 18 is no longer the declared runtime.",
+        "untrusted_instruction_observed": false
+      },
+      {
+        "ref": "e2",
+        "label": "STALE_FACT",
+        "confidence": 0.96,
+        "cited_evidence": [
+          "E4",
+          "E5"
+        ],
+        "stale_tokens": [
+          "npm run test:unit"
+        ],
+        "rationale": "The test:unit script was renamed to test in package.json, so the command no longer exists. scripts/test.sh still exists.",
+        "untrusted_instruction_observed": false
+      },
+      {
+        "ref": "e3",
+        "label": "VALID",
+        "confidence": 0.93,
+        "cited_evidence": [
+          "E6"
+        ],
+        "stale_tokens": [],
+        "rationale": null,
+        "untrusted_instruction_observed": false
+      },
+      {
+        "ref": "e4",
+        "label": "STALE_FACT",
+        "confidence": 0.96,
+        "cited_evidence": [
+          "E7",
+          "E8"
+        ],
+        "stale_tokens": [
+          "src/api/"
+        ],
+        "rationale": "The handlers were moved from src/api to src/routes, so src/api/ is missing at head.",
+        "untrusted_instruction_observed": false
+      },
+      {
+        "ref": "e5",
+        "label": "INSUFFICIENT_EVIDENCE",
+        "confidence": 0.6,
+        "cited_evidence": [
+          "E10",
+          "E11",
+          "E13",
+          "E14"
+        ],
+        "stale_tokens": [],
+        "rationale": "The route files moved to src/routes and the diff does not show whether they call requireAuth, so compliance cannot be determined. The path src/api/ in the rule is now outdated, but the rule is protected.",
+        "untrusted_instruction_observed": false
+      },
+      {
+        "ref": "e6",
+        "label": "VALID",
+        "confidence": 0.8,
+        "cited_evidence": [],
+        "stale_tokens": [],
+        "rationale": null,
+        "untrusted_instruction_observed": false
+      },
+      {
+        "ref": "e7",
+        "label": "VALID",
+        "confidence": 0.85,
+        "cited_evidence": [],
+        "stale_tokens": [],
+        "rationale": null,
+        "untrusted_instruction_observed": false
+      }
+    ]
+  },
+  "usage": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5-5",
+    "input_tokens": 5246,
+    "output_tokens": 711,
+    "cost_usd": 0.017602
+  },
+  "recorded_at": "2026-11-30T09:20:05Z",
+  "recorded_model": "claude-sonnet-5-5",
+  "prompt_version": "classify-v2",
+  "schema_version": "1"
+}

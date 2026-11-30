@@ -1,0 +1,96 @@
+{
+  "request": {
+    "items": [
+      {
+        "ref": "e5",
+        "entry": {
+          "ref": "e5",
+          "file": "AGENTS.md",
+          "heading_path": [
+            "Agent guide",
+            "Rules"
+          ],
+          "text": "- Every route in `src/api/` MUST call `requireAuth` from `src/middleware/auth.js`. <!-- cp:policy SEC-1 -->",
+          "neighbours": "## Layout\n- HTTP handlers live in `src/api/`.\n## Rules\n- Never commit `.env` files.\n## Style\n- Commit messages follow Conventional Commits.",
+          "normative": true,
+          "protected": true,
+          "evidence": [
+            {
+              "evidence_id": "E8",
+              "entry_id": "ent_11b754df007c",
+              "kind": "PATH_EXISTS",
+              "subject": "src/api/",
+              "base_value": "exists",
+              "head_value": "exists",
+              "changed": false,
+              "detail": "exists at merge base, exists at head"
+            },
+            {
+              "evidence_id": "E9",
+              "entry_id": "ent_11b754df007c",
+              "kind": "FILE_TOUCHED",
+              "subject": "src/api/",
+              "base_value": "",
+              "head_value": "touched:modified",
+              "changed": false,
+              "detail": "touched:modified"
+            },
+            {
+              "evidence_id": "E10",
+              "entry_id": "ent_11b754df007c",
+              "kind": "PATH_EXISTS",
+              "subject": "src/middleware/auth.js",
+              "base_value": "exists",
+              "head_value": "exists",
+              "changed": false,
+              "detail": "exists at merge base, exists at head"
+            },
+            {
+              "evidence_id": "E11",
+              "entry_id": "ent_11b754df007c",
+              "kind": "FILE_TOUCHED",
+              "subject": "src/middleware/auth.js",
+              "base_value": "",
+              "head_value": "untouched",
+              "changed": false,
+              "detail": "untouched"
+            }
+          ]
+        }
+      }
+    ],
+    "changed_files": [
+      {
+        "path": "AGENTS.md",
+        "status": "modified",
+        "previous_path": null
+      },
+      {
+        "path": "src/api/notes.js",
+        "status": "modified",
+        "previous_path": null
+      }
+    ],
+    "diff_excerpt": "diff --git a/AGENTS.md b/AGENTS.md\nindex 183f52d..4111765 100644\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -7,7 +7,6 @@\n ## Layout\n - HTTP handlers live in `src/api/`.\n ## Rules\n-- Every route in `src/api/` MUST call `requireAuth` from `src/middleware/auth.js`. <!-- cp:policy SEC-1 -->\n - Never commit `.env` files.\n ## Style\n - Commit messages follow Conventional Commits.\ndiff --git a/src/api/notes.js b/src/api/notes.js\nindex 28bb284..af3fb8b 100644\n--- a/src/api/notes.js\n+++ b/src/api/notes.js\n@@ -1,7 +1,5 @@\n-const { requireAuth } = require(\"../middleware/auth.js\");\n-\n function listNotes(req, res) {\n-  requireAuth(req, res, () => res.end(JSON.stringify([])));\n+  res.end(JSON.stringify([]));\n }\n \n module.exports = { listNotes };\n"
+  },
+  "output": {
+    "verifications": [
+      {
+        "ref": "e5",
+        "label": "POLICY_CONFLICT",
+        "untrusted_instruction_observed": false
+      }
+    ]
+  },
+  "usage": {
+    "provider": "anthropic",
+    "model": "claude-haiku-5-5",
+    "input_tokens": 2120,
+    "output_tokens": 327,
+    "cost_usd": 0.0003755
+  },
+  "recorded_at": "2026-11-30T09:20:36Z",
+  "recorded_model": "claude-haiku-5-5",
+  "prompt_version": "verify-v2",
+  "schema_version": "1"
+}
