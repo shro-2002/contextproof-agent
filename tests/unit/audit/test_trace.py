@@ -232,7 +232,7 @@ def test_cli_unreadable_inputs_exit_1(db_path, capsys):
 
 @pytest.mark.parametrize(
     "command",
-    [["audit"], ["audit", "verify"], ["audit", "verify", RUN, "--file", "x"], ["trace"]],
+    [["audit"], ["audit", "verify", RUN, "--file", "x"], ["trace"]],
 )
 def test_cli_usage_errors(db_path, command):
     assert main(command) == TAMPERED_EXIT

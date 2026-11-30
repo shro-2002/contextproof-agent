@@ -51,17 +51,19 @@ def _report(report: VerifyReport) -> int:
     return EXIT_TAMPERED
 
 
-def _verify_run(run_id: str, db: Database, settings: Settings) -> int:
+def _verify_database(run_id: str | None, db: Database, settings: Settings) -> int:
+    """One run, or the whole chain when no run id is given."""
     report = verify_chain(db, run_id)
     # Without events or posted anchors there is nothing that could have been tampered with.
     if not report.events and report.anchors_ok:
-        return _fail(f"error: no audit events for run {run_id}")
+        scope = "in the database" if run_id is None else f"for run {run_id}"
+        return _fail(f"error: no audit events {scope}")
     return _report(report)
 
 
 def _verify(args: argparse.Namespace) -> int:
     if args.file is None:
-        return _with_database(lambda db, settings: _verify_run(args.run_id, db, settings))
+        return _with_database(lambda db, settings: _verify_database(args.run_id, db, settings))
     try:
         report = verify_file(args.file)
     except OSError as err:
@@ -85,8 +87,10 @@ def _group(subparsers: argparse._SubParsersAction, name: str, summary: str):
 def register(subparsers: argparse._SubParsersAction) -> None:
     audit = _group(subparsers, "audit", "check the audit chain")
     verify = audit.add_parser("verify", help="exit 0 if intact, 2 if tampered")
-    target = verify.add_mutually_exclusive_group(required=True)
-    target.add_argument("run_id", nargs="?", help="check this run in the database")
+    target = verify.add_mutually_exclusive_group()
+    target.add_argument(
+        "run_id", nargs="?", help="check this run in the database (default: the whole chain)"
+    )
     target.add_argument("--file", type=Path, help="check an exported trace file")
     verify.set_defaults(handler=_verify)
 
