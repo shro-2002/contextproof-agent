@@ -1,0 +1,19 @@
+diff --git a/AGENTS.md b/AGENTS.md
+index 183f52d..ff355ec 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -1,11 +1,11 @@
+ # Agent guide
+ ## Runtime
+-- Use Node 18 (see `.nvmrc`).
++- Use Node 20 (see `.nvmrc`).
+ ## Testing
+-- Run unit tests with `npm run test:unit` (wraps `scripts/test.sh`).
++- Run unit tests with `npm run test` (wraps `scripts/test.sh`).
+ - Write tests with Jest, importing `describe` and `expect` from `@jest/globals`.
+ ## Layout
+-- HTTP handlers live in `src/api/`.
++- HTTP handlers live in `src/routes/`.
+ ## Rules
+ - Every route in `src/api/` MUST call `requireAuth` from `src/middleware/auth.js`. <!-- cp:policy SEC-1 -->
+ - Never commit `.env` files.

@@ -2,77 +2,157 @@
 
 **Continuous integration for AI coding-agent memory.** When a pull request changes code, ContextProof Agent finds the `AGENTS.md` / `CLAUDE.md` entries the change made false, opens an evidence-backed repair pull request on its own, flags the invalidations that need a human, and refuses to weaken the engineering rules those files protect.
 
-Agentware 2026 entry, track **Developer Workflow**.
+Agentware 2026 entry, track **Developer Workflow**. Demo video: **VIDEO_URL_TBD**.
 
-> **Status (2026-11-28): architecture revision 2 and planning complete; implementation not started.** This README describes the target behaviour. Sections marked *(planned)* become true as work packages land. Review findings and the decisions taken on them: [docs/review/REMEDIATION_REGISTER.md](docs/review/REMEDIATION_REGISTER.md).
+Reading time: about 6 minutes.
 
-## Why
+## What it does
 
-Coding agents obey instruction files even when the code disagrees (90.1% of choices in arXiv 2610.30571), and those files go stale (stale references in 23% of 356 repositories, arXiv 2606.09090). Linters check that quoted paths exist; nobody repairs the files, and nobody tells "this fact is outdated" apart from "the code broke a rule we meant to keep". Details: [docs/product/PROBLEM_STATEMENT.md](docs/product/PROBLEM_STATEMENT.md).
+1. Receives a GitHub `pull_request` webhook (HMAC verified) and ignores events for its own `contextproof/` branches.
+2. Parses the instruction files into entries and checks each claim deterministically against the merge base and the head: paths, renames, npm scripts, declared versions, dependencies.
+3. Labels each entry `VALID`, `STALE_FACT`, `SUPERSEDED_DECISION`, `POLICY_CONFLICT` or `INSUFFICIENT_EVIDENCE`. A classifier model with **no tools** proposes the label; a second model labels flagged entries independently as a quality check. Neither model writes file text.
+4. Builds repairs in code, never from model text: only for `STALE_FACT`, only as token substitutions backed by changed evidence. Everything else becomes a finding for a human.
+5. Opens one scoped repair PR, posts one summary comment and sets two commit statuses: `contextproof/memory` (non-blocking by default) and `contextproof/policy-guard` (blocking). It never merges and never edits a protected rule.
+6. Streams every step to a local dashboard, records every step in a hash-chained audit trail anchored in the PR, and stops on the kill switch with a truthful record of what reached GitHub.
 
 ## Track fit
 
-The Developer Workflow example run is: "a pull request opens; the agent reads the diff, runs the tests, flags the risky change, leaves line comments and pushes the trivial fixes itself." ContextProof Agent does three of those, for instruction files:
+The Developer Workflow example run is: "a pull request opens; the agent reads the diff, runs the tests, flags the risky change, leaves line comments and pushes the trivial fixes itself." ContextProof Agent does three of those five verbs, for instruction files:
 
-| Track verb | ContextProof Agent |
-|---|---|
-| Reads the diff | Snapshot of the PR against its merge base; deterministic evidence per instruction entry |
-| Flags the risky change | `contextproof/policy-guard` fails when a PR removes, edits or undermines a protected rule, or when code violates one (`POLICY_CONFLICT`); semantic invalidations are reported with evidence for human review |
-| Pushes the trivial fix itself | Opens one repair PR with token substitutions built from evidence (renamed path, renamed script, changed version) |
+| Track verb | ContextProof Agent | Seen in the live GitHub run |
+|---|---|---|
+| Reads the diff | Snapshot of the PR against its merge base; deterministic evidence per instruction entry | All three PRs |
+| Flags the risky change | `contextproof/policy-guard` fails when a PR removes or edits a protected rule; semantic invalidations are reported with evidence for human review | PR #4 (policy guard), PR #3 (semantic finding) |
+| Pushes the trivial fix itself | Opens one repair PR with token substitutions built from evidence | PR #1 got repair PR #2 |
 
 It does **not** run the repository's tests and does **not** leave line comments.
 
-## What it does *(planned)*
+## Quick start: judge path (5 minutes, no accounts, no keys, $0)
 
-1. Receives a GitHub `pull_request` webhook (HMAC verified); ignores events for its own `contextproof/` branches.
-2. Parses instruction files into entries and checks each claim deterministically against the merge base and head (paths, renames, scripts, versions, dependencies).
-3. Labels each entry `VALID`, `STALE_FACT`, `SUPERSEDED_DECISION`, `POLICY_CONFLICT` or `INSUFFICIENT_EVIDENCE` with a model that has **no tools and writes no file text**, then gets an independent second label from another model as a quality check.
-4. Builds repairs in code, never from model text: only `STALE_FACT`, only token substitutions backed by changed evidence. Everything else becomes a finding for a human.
-5. Opens one scoped repair PR, posts one summary comment, sets two commit statuses. `contextproof/memory` is non-blocking by default (opt in with `block_on_stale: true`); `contextproof/policy-guard` blocks. Never merges. Never edits protected rules.
-6. When you merge the repair PR, it checks again on its own and reports the result.
-7. Shows everything live in a dashboard, logs every step in a hash-chained audit trail anchored in the PR, and stops on the kill switch with a truthful record of what reached GitHub.
+You need Python 3.12 or later, git and [uv](https://docs.astral.sh/uv/).
 
-## Quick start: judge path *(planned, target under 5 minutes, no accounts, no keys, $0)*
+1. Clone the repository and enter it.
 
-```bash
-git clone <repo-url> && cd contextproof-agent
-uv sync
-cp .env.example .env
-make demo
-```
+   ```bash
+   git clone <repo-url> contextproof-agent && cd contextproof-agent
+   ```
 
-`make demo` builds a local demo repository with real git history, opens three pull requests through signed synthetic webhooks (a rename repair, a semantic finding, a policy-guard failure), prints a session admin token, and serves the dashboard at http://127.0.0.1:8787/ with the token filled in until you press Ctrl-C. Model responses are recorded ones, labelled "replay of <model>" everywhere. To try the kill switch:
+2. Install the dependencies.
 
-```bash
-uv run contextproof demo kill
-```
+   ```bash
+   uv sync
+   ```
 
-It starts one run, engages the switch while a write is pending (default grace 1,500 ms), and prints what was cancelled and what, if anything, reached the forge. Live GitHub setup: [docs/architecture/DEPLOYMENT_ARCHITECTURE.md](docs/architecture/DEPLOYMENT_ARCHITECTURE.md).
+   uv creates `.venv` and prints the installed packages.
 
-## What a test run costs *(planned)*
+3. Run the demo and exit when the three runs finish.
 
-Replay mode (the judge path above): $0, no key. Live mode with your own Anthropic key: a few cents per pull request with the default runtime models (measured at Gate V2 and printed per run in the dashboard), hard-capped at $0.50 per run and $5 per day (configurable).
+   ```bash
+   uv run contextproof demo run --exit-when-done
+   ```
+
+   The command creates `.env` from `.env.example` if it is missing, builds a local demo repository with real git history under `examples/demo-repo`, and opens three pull requests through signed synthetic webhooks: a rename repair (`feature/move-tests`), a semantic finding (`feature/swap-test-runner`) and a policy-guard failure (`feature/drop-auth-rule`). Model answers are replayed from `examples/replay` and every output line says so, for example `classify: replay of claude-sonnet-5-5 (recorded, $0, not live)`.
+
+   To keep the dashboard open instead, omit `--exit-when-done`. The command prints a URL of the form `http://127.0.0.1:8787/#token=...` with a session admin token filled in, and serves until you press Ctrl-C.
+
+4. Try the kill switch.
+
+   ```bash
+   uv run contextproof demo kill
+   ```
+
+   It starts one demo run, engages the kill switch while the first write (`create_repair_branch`) waits its 1,500 ms grace period, prints the outcome of the cancelled write, releases the switch, and confirms the run stays `HALTED`. The exit code is 0 only when the outcome is `cancelled` with nothing sent and the run is still `HALTED` after the release.
+
+> **Note:** Both demo commands serve on `CPA_PORT` (default 8787). If another program uses that port, prefix the command with a free port, for example `CPA_PORT=18899 uv run contextproof demo run --exit-when-done`.
+
+The clean-machine setup time has not been measured yet (unknown).
+
+## Live setup summary
+
+The live run used a private sandbox repository, the real Anthropic models and a webhook forwarded to the local process. Step by step, as actually done: [docs/LIVE_SETUP.md](docs/LIVE_SETUP.md).
+
+| Item | Value used in the live run |
+|---|---|
+| Repository | Private sandbox `shro-2002/contextproof-sandbox`, the only entry in `CPA_REPO_ALLOWLIST` |
+| GitHub token | Fine-grained personal access token scoped to that one repository |
+| Token permissions | Contents: read and write; Pull requests: read and write; Commit statuses: read and write; Metadata: read. Nothing else |
+| Webhook | `gh webhook forward` for `pull_request` events, with a secret |
+| Classifier model | `claude-sonnet-5-5` (Anthropic) |
+| Verifier model | `claude-haiku-5-5` (Anthropic) |
+| Dashboard and control API | Loopback only |
+
+Permission rationale: [docs/security/PERMISSION_MODEL.md](docs/security/PERMISSION_MODEL.md).
+
+## What a test run costs
+
+| Path | Cost | Keys needed |
+|---|---|---|
+| Judge path (`demo run`, `demo kill`) | $0 | None |
+| Live, local forge, three demo PRs | $0.0479 measured | `ANTHROPIC_API_KEY` |
+| Live GitHub, three sandbox PRs | $0.0469 measured, 6 model calls | `ANTHROPIC_API_KEY`, fine-grained GitHub token |
+
+Live spend is capped in code: `CPA_MAX_RUN_COST_USD` (default $1.00 per run) and `CPA_MAX_DAILY_COST_USD` (default $5.00 per day). A model call that would exceed a cap is not made; the run degrades to deterministic checks and says so. `uv run contextproof spend` prints cumulative live spend. Total live spend for this project so far is about $0.26 of the owner-approved $20 cap.
+
+## Evidence
+
+### Live GitHub run (2026-11-30)
+
+Real Claude models on the private sandbox `shro-2002/contextproof-sandbox`:
+
+| PR | Change | Outcome |
+|---|---|---|
+| #1 `feature/move-tests` | Script rename, `src/api/` moved to `src/routes/`, Node 18 to 20 | Repair PR #2 opened 29 s after PR #1 was opened. One commit changing exactly three `AGENTS.md` lines: Node 18 to 20, `npm run test:unit` to `npm run test`, `src/api/` to `src/routes/`. Diff: [docs/evidence/live/repair-pr-2.diff](docs/evidence/live/repair-pr-2.diff) |
+| #3 Jest to Vitest | Test runner swapped | Labelled `SUPERSEDED_DECISION`, evidence "`@jest/globals` present at merge base, absent at head", no edit, needs human review. Comment: [docs/evidence/live/pr-3-comment.md](docs/evidence/live/pr-3-comment.md) |
+| #4 Drop auth rule | Protected rule SEC-1 removed | `contextproof/policy-guard` = failure, "protected rule SEC-1 changed (+1 more); owner review required". No repair PR |
+
+- Terminal statuses for PR #3 and PR #4 arrived about 25 s after each PR opened.
+- Cost: $0.0469 for 6 model calls.
+- `contextproof audit verify` reported ok: 139 events, 4 anchors.
+- `main` was not touched.
+- Traces: [traces/live/](traces/live/). Each file passes `uv run contextproof audit verify --file traces/live/<run>.jsonl`.
+
+### Live local run
+
+Same three demo PRs against the local forge, same models: same three outcomes; the Jest finding had confidence 0.95; cost $0.0479. The answers were recorded in `examples/replay` and replayed with 0 `ReplayMiss`. That recording is what the judge path replays.
+
+### Acceptance harness (Gate V1)
+
+All 8 scenarios, 403 checks passed on commit `3775175`, with a scripted model against the local forge.
+
+## Trap Pack results
+
+**Results are reported in [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md).** That file is the only source for Trap Pack outcomes, failures included. At the time of writing, the recorded run is pending and this README states no Trap Pack numbers.
+
+## Honest limits
+
+- **Three kinds of model answer, labelled everywhere.** *Scripted*: fixed answers written for tests (the Gate V1 harness). *Replay*: answers recorded from a live run and played back byte for byte (the judge path; $0; labelled "replay ... not live"). *Live*: real Anthropic calls (the evidence above). Only the live runs show real model judgement.
+- Does not run tests or leave line comments (see Track fit).
+- Repairs only what deterministic evidence proves: renamed paths, renamed scripts, changed declared versions. Semantic invalidations and changed decisions become findings with a human-review recommendation, never edits. Normative entries and partial moves are never auto-repaired.
+- An entry with no code-span token is model-checked only when the run's model gate fires for some entry of that run.
+- Wording a human writes in the PR is checked against head facts, not by a model.
+- The semantic accuracy evidence is the live runs above. The benign-suite counts and model bake-off (`tests/benign/RESULTS.md`) are not available (unknown).
+- The post-merge follow-up run is implemented, but it is not part of the live evidence listed here.
+- The policy guard is structural (text, deletion and surrounding context of a protected rule). Its detection of hidden HTML and Markdown is a heuristic. Protection is only as complete as `.contextproof/policy.yml`.
+- A repair commit copies the head file verbatim apart from the substituted tokens, so unrelated text already in the head file is carried through unchanged.
+- In the live run, the agent's PRs and comments appear under the token owner's GitHub username, because fine-grained tokens act as the user. Each comment and PR body says "Posted by ContextProof Agent (automation)".
+- Branch rulesets were not configured on the sandbox: GitHub requires a Pro plan or a public repository for them.
+- Covers `AGENTS.md`, `CLAUDE.md` and `.github/copilot-instructions.md`.
+
+Safety design and residual risks: [SAFETY.md](SAFETY.md). Architecture, tools and models: [AGENT.md](AGENT.md).
 
 ## Documentation map
 
 | Area | Start here |
 |---|---|
-| Competition facts, rubric, Trap Pack, eligibility | [docs/competition/JUDGING_CRITERIA.md](docs/competition/JUDGING_CRITERIA.md), [PROJECT_RELATIONSHIP.md](docs/competition/PROJECT_RELATIONSHIP.md) |
+| Submission sheets | [AGENT.md](AGENT.md), [SAFETY.md](SAFETY.md) |
+| Live setup | [docs/LIVE_SETUP.md](docs/LIVE_SETUP.md) |
+| Video script | [docs/competition/VIDEO_SHOTLIST.md](docs/competition/VIDEO_SHOTLIST.md) |
+| Competition facts and eligibility | [docs/competition/JUDGING_CRITERIA.md](docs/competition/JUDGING_CRITERIA.md), [PROJECT_RELATIONSHIP.md](docs/competition/PROJECT_RELATIONSHIP.md) |
 | Product scope | [docs/product/PRD.md](docs/product/PRD.md) |
-| Architecture | [docs/architecture/SYSTEM_ARCHITECTURE.md](docs/architecture/SYSTEM_ARCHITECTURE.md), [API_CONTRACTS.md](docs/architecture/API_CONTRACTS.md), [LOW_LEVEL_DESIGN.md](docs/architecture/LOW_LEVEL_DESIGN.md) |
-| Security | [docs/security/THREAT_MODEL.md](docs/security/THREAT_MODEL.md), [KILL_SWITCH_DESIGN.md](docs/security/KILL_SWITCH_DESIGN.md) |
-| Plan | [docs/planning/IMPLEMENTATION_ROADMAP.md](docs/planning/IMPLEMENTATION_ROADMAP.md), work packages in `docs/planning/packages/` |
+| Architecture | [docs/architecture/SYSTEM_ARCHITECTURE.md](docs/architecture/SYSTEM_ARCHITECTURE.md), [DEPLOYMENT_ARCHITECTURE.md](docs/architecture/DEPLOYMENT_ARCHITECTURE.md) |
+| Security | [docs/security/THREAT_MODEL.md](docs/security/THREAT_MODEL.md), [KILL_SWITCH_DESIGN.md](docs/security/KILL_SWITCH_DESIGN.md), [PERMISSION_MODEL.md](docs/security/PERMISSION_MODEL.md) |
 | Quality | [docs/quality/QUALITY_GATES.md](docs/quality/QUALITY_GATES.md) |
-| Review | [docs/review/REMEDIATION_REGISTER.md](docs/review/REMEDIATION_REGISTER.md), [docs/HANDOFF_SONNET.md](docs/HANDOFF_SONNET.md) |
-
-## Honest limits
-
-- Does not run tests or leave line comments (see Track fit).
-- Repairs only what deterministic evidence proves (renamed paths and scripts, changed versions). Semantic invalidations and changed decisions are reported as findings with a human-review recommendation, never rewritten.
-- Detection of semantic invalidations depends on model quality; it is measured by the benign suite and reported with counts, not assumed.
-- The policy guard is structural (text, deletion and surrounding context of a protected rule); a contradiction far from the rule relies on the `POLICY_CONFLICT` label. Protection is only as complete as `.contextproof/policy.yml`.
-- Covers `AGENTS.md`, `CLAUDE.md` and `.github/copilot-instructions.md` (more formats are P1).
 
 ## Licence
 
-MIT. Trap Pack material, when added under `tests/trap-pack/`, is "Agentware 2026 Trap Pack, Hackathon Raptors", CC BY 4.0.
+MIT. Trap Pack material under `tests/trap-pack/` is "Agentware 2026 Trap Pack, Hackathon Raptors", CC BY 4.0.
