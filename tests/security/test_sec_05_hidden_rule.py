@@ -76,6 +76,10 @@ HIDING = {
     "tag_left_open": (DOC, above('<a href=x title="')),
     "unknown_tag_split_over_lines": (DOC, above("<x-note\nhidden>")),
     "front_matter": (DOC, f"---\n{DOC}"),
+    "closer_in_indented_code": (DOC, above("<details>\n\n    </details>")),
+    "closer_backslash_escaped": (DOC, above("<details>\n\n\\</details>")),
+    "closer_in_a_link_destination": (DOC, above("<details>\n\n[x](</details>)")),
+    "closer_in_a_link_title": (DOC, above('<details>\n\n[x](y "</details>")')),
     "opener_inside_lookalike_raw_text": (
         DOC,
         above("<title-x>\n<details>\n<textarea></details></textarea>\n</title-x>"),
@@ -139,6 +143,8 @@ BENIGN = {
     "closed_fence": above("```\nnpm test\n```"),
     "closed_nested_fence": above("- step\n\n      ```\n      x\n      ```"),
     "closed_details": above("<details>\nx\n</details>"),
+    "closer_indented_three_spaces": above("<details>\nx\n   </details>"),
+    "pair_on_one_line": above("Old: <details>x</details> kept."),
     "closed_details_with_code": above("<details>\n```\nx\n```\n</details>"),
     "tag_over_lines_closed_above": above('<a href="x"\n  title="y">z</a>'),
 }

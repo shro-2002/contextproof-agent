@@ -61,6 +61,7 @@ RAW_TEXT = re.compile(
     re.DOTALL | re.IGNORECASE,
 )
 QUOTED = re.compile(r""" "[^"]*"|'[^']*' """.strip())
+CLOSER_INDENT = re.compile(r" {0,3}")  # what may precede a closing tag that starts its line
 COMMENT_SPAN = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 FENCE_RUN = r"(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})"
 # Any indentation, and CommonMark's limit of three spaces: either may be the real opener.
@@ -319,12 +320,32 @@ def _without_faked_closers(text: str, lines: Sequence[str]) -> Iterator[Marker]:
             yield marker
 
 
+def _anchored_closers(text: str) -> Iterator[Marker]:
+    """All markers but the closing tags that neither start their line nor follow their
+    opener on it: such a tag may be literal text (indented code, an escape, a link).
+    """
+    opened: defaultdict[str, list[int]] = defaultdict(list)  # kind -> opener lines
+    for marker in _line_markers(text):
+        start, _, line, kind, is_open = marker
+        if kind.startswith("<"):
+            if is_open:
+                opened[kind].append(line)
+            elif CLOSER_INDENT.fullmatch(text, text.rfind("\n", 0, start) + 1, start) or opened[
+                kind
+            ][-1:] == [line]:
+                del opened[kind][-1:]
+            else:
+                continue
+        yield marker
+
+
 def _scans(lines: Sequence[str]) -> Iterator[Iterator[Marker]]:
     text = "\n".join(lines).removeprefix("\ufeff")
     lines = text.split("\n")
     yield _line_markers(text)
     yield _line_markers(INERT.sub(lambda m: _blank(m[0]), text))
     yield _without_faked_closers(text, lines)
+    yield _anchored_closers(text)
     commented = _commented_lines(text)
     for opener in FENCE_OPENERS:
         yield _fence_markers(lines, opener, set())
