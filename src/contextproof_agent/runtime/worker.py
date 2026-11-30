@@ -60,6 +60,12 @@ NEWER_HEAD = (
     "SELECT 1 FROM jobs WHERE repo = ? AND pr_number = ? AND job_key != ? AND created_at > ?"
     " AND state NOT IN ('FAILED', 'HALTED', 'SKIPPED', 'SUPERSEDED') LIMIT 1"
 )
+# Any kill since the run started halts it, also after a release (T19, KSD K5).
+KILLED_SINCE_START = (
+    "SELECT 1 FROM audit_events WHERE type = 'control.kill_engaged' AND seq >"
+    " (SELECT MIN(seq) FROM audit_events WHERE run_id = ? AND type = 'run.stage_started')"
+    " LIMIT 1"
+)
 # API 3.1 step 7: reconciled before anything is executed again.
 UNRESOLVED_ACTIONS = (
     "SELECT idempotency_key FROM actions WHERE job_id = ?"
@@ -154,7 +160,10 @@ class Worker:
 
     async def run_once(self) -> bool:
         """Advance one job until it ends or waits. False if nothing runnable or kill engaged."""
-        if self._stopping or await self._killswitch.engaged():
+        if self._stopping:
+            return False
+        await self._halt_killed_runs()
+        if await self._killswitch.engaged():
             return False
         job = await self._next_job()
         if job is None:
@@ -192,6 +201,31 @@ class Worker:
     async def _cancel_when(self, stop: asyncio.Event) -> None:
         await stop.wait()
         self._killswitch.inflight.cancel_all_for_shutdown()
+
+    async def _is_killed(self, run_id: str) -> bool:
+        """Engaged now, or engaged at any time since the run started."""
+        if await self._killswitch.engaged():
+            return True
+        query = (KILLED_SINCE_START, (run_id,))
+        return bool(await self._jobs.db.read(lambda c: c.execute(*query).fetchone()))
+
+    async def _halt_killed_runs(self) -> None:
+        """Halt waiting and interrupted runs: no call of theirs is in flight to cancel.
+        A QUEUED run has not started and stays queued (KSD section 3)."""
+        for job in await self._jobs.non_terminal():
+            if job.state != RunState.QUEUED and await self._is_killed(job.job_id):
+                await self._record_interrupted_actions(job)
+                await self._finish(job, RunState.HALTED)
+
+    async def _record_interrupted_actions(self, job: Job) -> None:
+        """Record what really happened to unresolved actions: reads only, so it is allowed
+        while engaged. A failure never keeps the run from halting."""
+        ctx = self._context_for(job)
+        for key in await self._unresolved_actions(job.job_id):
+            try:
+                await ctx.gateway.reconcile(key)
+            except Exception:
+                logger.exception("could not reconcile action %s of run %s", key, job.job_id)
 
     async def _next_job(self) -> Job | None:
         """The oldest runnable job. One found inside a stage was interrupted."""
@@ -255,7 +289,7 @@ class Worker:
         target: str | None = None,
     ) -> bool:
         """The boundary guards of ASM section 3, in order. True if the run ended here."""
-        if await self._killswitch.engaged():
+        if await self._is_killed(job.job_id):
             await self._finish(job, RunState.HALTED, output=output)
         elif (job.resume_stage or job.state) not in WRITE_STAGES and await self._superseded(
             job, ctx, target
@@ -328,11 +362,14 @@ class Worker:
             return ClassifyStageOutput(verdicts=(), usage=(), degraded_reason=reason)
         return VerifyStageOutput(results=(), usage=(), failed=True)
 
-    async def _reconcile(self, ctx: RunContext) -> None:
-        query = (UNRESOLVED_ACTIONS, (ctx.run_id,))
+    async def _unresolved_actions(self, run_id: str) -> list[str]:
+        query = (UNRESOLVED_ACTIONS, (run_id,))
         rows = await self._jobs.db.read(lambda c: c.execute(*query).fetchall())
-        for row in rows:
-            await ctx.gateway.reconcile(row["idempotency_key"])
+        return [row["idempotency_key"] for row in rows]
+
+    async def _reconcile(self, ctx: RunContext) -> None:
+        for key in await self._unresolved_actions(ctx.run_id):
+            await ctx.gateway.reconcile(key)
 
     async def _skip_for_open_pr(self, ctx: RunContext) -> ActOutput | None:
         """One open repair PR per source PR (LLD section 8)."""
@@ -486,7 +523,7 @@ class Worker:
         job = await self._jobs.get(ctx.run_id)
         if job.state in TERMINAL_STATES:
             logger.error("run %s failed after it ended", job.job_id, exc_info=err)
-        elif await self._killswitch.engaged():
+        elif await self._is_killed(job.job_id):
             await self._finish(job, RunState.HALTED)
         elif (delay := self._retry_delay(job, err)) is not None:
             await self._schedule_retry(job, delay)
