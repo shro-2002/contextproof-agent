@@ -31,6 +31,13 @@ def test_defaults_load_local_replay():
     assert settings.repo_allowlist == ("local/demo-repo",)
 
 
+def test_default_spend_caps():
+    """Owner decision 2026-11-30: $1 per ordinary live run, $2 only when a session sets it."""
+    settings = load_settings({})
+    assert (settings.max_run_cost_usd, settings.max_daily_cost_usd) == (1.00, 5.00)
+    assert load_settings({"CPA_MAX_RUN_COST_USD": "2"}).max_run_cost_usd == 2.00
+
+
 def test_local_secret_generated_once_with_mode_0600(tmp_path):
     first = load_settings({})
     second = load_settings({})

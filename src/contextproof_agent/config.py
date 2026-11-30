@@ -88,7 +88,7 @@ class Settings(BaseModel):
     local_repo_root: Path = Path("var/local-repos")
     trace_dir: Path = Path("./traces")
     replay_dir: Path = Path("./examples/replay")
-    max_run_cost_usd: float = Field(0.50, gt=0)
+    max_run_cost_usd: float = Field(1.00, gt=0)
     max_daily_cost_usd: float = Field(5.00, gt=0)
     max_entries_per_run: int = Field(40, ge=1, le=200)
     max_diff_chars: int = Field(60_000, ge=5_000, le=200_000)

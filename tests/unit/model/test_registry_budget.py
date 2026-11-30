@@ -96,7 +96,7 @@ async def test_guard_allows_a_call_exactly_at_the_cap(db, audit, make_settings, 
 
 async def test_run_spend_is_per_run(db, audit, make_settings, job_id):
     other = await new_job(db, "c")
-    await seed_call(db, other, 0.49)
+    await seed_call(db, other, 0.99)  # $0.01 under the default run cap
     guard = BudgetGuard(db, audit, make_settings())
 
     await guard.check(job_id, 0, MAX_OUTPUT_TOKENS, SONNET)
