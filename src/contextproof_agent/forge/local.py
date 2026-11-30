@@ -47,12 +47,12 @@ OPEN_PR = (
 )
 # Reconciliation must never adopt a pull request somebody else opened.
 OPEN_AGENT_PR = (
-    "SELECT pr_number FROM local_pull_requests"
+    "SELECT pr_number, head, base FROM local_pull_requests"
     " WHERE repo = ? AND head = ? AND state = 'open' AND opened_by = 'agent'"
     " ORDER BY pr_number"
 )
 OPEN_HEADS = (
-    "SELECT head, pr_number FROM local_pull_requests"
+    "SELECT pr_number, head, base FROM local_pull_requests"
     " WHERE repo = ? AND state = 'open' ORDER BY pr_number"
 )
 PR_HEAD = "SELECT head FROM local_pull_requests WHERE repo = ? AND pr_number = ?"
@@ -296,20 +296,42 @@ class LocalForge:
             raise ForgeNotFound(f"no pull request {pr_number} with a head branch")
         return sha
 
+    async def _is_merged(self, repo: RepoRef, head: str, base: str) -> bool:
+        """A plain `git merge` closes a local pull request: its head is reachable from its
+        base. A missing branch proves nothing, so the pull request stays open."""
+        head_sha = await self.get_ref_sha(repo, head)
+        base_sha = await self.get_ref_sha(repo, base)
+        if head_sha is None or base_sha is None:
+            return False
+        # ponytail: squash and rebase merges leave the head unreachable and so stay open;
+        # record a merge state if the local forge ever offers them.
+        unmerged = ("rev-list", "--count", f"{base_sha}..{head_sha}")
+        return await self._line(self._root(repo), *unmerged) == "0"
+
+    async def _open_rows(self, query: str, *values: str) -> list[sqlite3.Row]:
+        return await self._db.read(lambda conn: conn.execute(query, values).fetchall())
+
+    async def _unmerged_urls(self, repo: RepoRef, rows: Iterable[sqlite3.Row]) -> tuple[str, ...]:
+        return tuple(
+            [
+                self._url(repo, row["pr_number"])
+                for row in rows
+                if not await self._is_merged(repo, row["head"], row["base"])
+            ]
+        )
+
     async def find_open_pr_by_head(self, repo: RepoRef, head_branch: str) -> str | None:
-        row = await self._row(OPEN_AGENT_PR, repo.full_name, head_branch)
-        return self._url(repo, row["pr_number"]) if row else None
+        rows = await self._open_rows(OPEN_AGENT_PR, repo.full_name, head_branch)
+        return next(iter(await self._unmerged_urls(repo, rows)), None)
 
     async def find_open_prs_by_head_prefix(self, repo: RepoRef, prefix: str) -> tuple[str, ...]:
         """Local heads always belong to `repo`; only exact repair branches count."""
-        rows = await self._db.read(
-            lambda conn: conn.execute(OPEN_HEADS, (repo.full_name,)).fetchall()
-        )
-        return tuple(
-            self._url(repo, row["pr_number"])
-            for row in rows
+        rows = [
+            row
+            for row in await self._open_rows(OPEN_HEADS, repo.full_name)
             if row["head"].startswith(prefix) and BRANCH_PATTERN.fullmatch(row["head"])
-        )
+        ]
+        return await self._unmerged_urls(repo, rows)
 
     async def find_comment_by_marker(
         self, repo: RepoRef, pr_number: int, marker: str

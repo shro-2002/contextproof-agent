@@ -284,6 +284,22 @@ async def test_local_find_open_pr_by_head_agent_only(db, repo):
     )
 
 
+@pytest.mark.parametrize("merge", [("merge", "-q", "--no-ff"), ("merge", "-q", "--ff-only")])
+async def test_local_merged_pr_is_not_open(db, repo, merge):
+    forge = forge_for(db, repo)
+    prefix = "contextproof/repair/pr-1-"
+    await create(forge, repo.heads["feature"], {"AGENTS.md": "fixed\n"})
+    url = await forge.open_pull_request(REPO, BRANCH, "feature", "title", "body")
+    assert await forge.find_open_pr_by_head(REPO, BRANCH) == url
+    assert await forge.find_open_prs_by_head_prefix(REPO, prefix) == (url,)
+
+    await repo.git("checkout", "-q", "feature")
+    await repo.git(*merge, BRANCH)
+
+    assert await forge.find_open_pr_by_head(REPO, BRANCH) is None
+    assert await forge.find_open_prs_by_head_prefix(REPO, prefix) == ()
+
+
 async def test_find_open_prs_by_head_prefix(db, repo):
     forge = forge_for(db, repo)
     prefix = "contextproof/repair/pr-1-"
