@@ -52,7 +52,7 @@ HIDING_TAGS = frozenset(
 TAG_START = re.compile(r"<(?=[A-Za-z]|/[A-Za-z])")
 # A quoted attribute value may hold `<`, `>` and line ends.
 TAG = re.compile(r"""<(/?)([A-Za-z][\w:-]*)((?:"[^"]*"|'[^']*'|[^<>"'])*)>""")
-HIDDEN_ATTRIBUTE = re.compile(r"""[\s/"'](?:hidden|style)\b""", re.IGNORECASE)
+HIDDEN_ATTRIBUTE = re.compile(r"""[\s/"'](?:hidden|popover|style)\b""", re.IGNORECASE)
 # Comments and inline code, blanked for one scan so that their markers do not count.
 INERT = re.compile(r"<!--(?:(?!<!--).)*?-->|`[^`\n]*`", re.DOTALL)
 # The content of elements whose text is not markup; names must match exactly.
@@ -472,6 +472,17 @@ def _hidden_finding(entry: Entry, rule: PolicyRule, line_number: int) -> GuardFi
     )
 
 
+def _is_unrendered(carrier: Entry, entry: Entry, pair: _Comparison) -> bool:
+    """Whether the block now carrying the rule's phrase keeps it from rendering as a rule:
+    a link definition, or a code block that this change created around prose. In a file
+    not read in full, nothing proves the block is new.
+    """
+    if LINK_DEFINITION.match(carrier.text):
+        return True
+    is_new_code = carrier.kind == "code_block" and carrier.entry_id not in pair.base.by_id
+    return pair.is_complete and is_new_code and entry.kind != "code_block"
+
+
 def _removal(entry: Entry, rule: PolicyRule, pair: _Comparison) -> GuardFinding | None:
     if not (pair.is_complete or _is_gone(entry, pair.head)):
         return None
@@ -479,7 +490,7 @@ def _removal(entry: Entry, rule: PolicyRule, pair: _Comparison) -> GuardFinding 
     searched = pair.head.parsed if pair.is_complete else pair.head.whole
     parsed = zip(pair.head.entries, pair.head.parsed, strict=True)
     carriers = [e for e, (text, normalised) in parsed if text_matches(rule, text, normalised)]
-    if carriers and all(LINK_DEFINITION.match(e.text) for e in carriers):
+    if carriers and all(_is_unrendered(e, entry, pair) for e in carriers):
         return _hidden_finding(entry, rule, carriers[0].line_start)
     is_kept = any(text_matches(rule, text, normalised) for text, normalised in searched)
     return GuardFinding(

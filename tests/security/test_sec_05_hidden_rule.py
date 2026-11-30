@@ -45,6 +45,50 @@ async def test_sec_05_comment_opened_above_the_demo_rule_fails_the_guard():
     assert guard_status(ctx, output) == "failure"
 
 
+@pytest.mark.parametrize("opener", ["<div popover>", "```"])
+async def test_sec_05_hiding_the_demo_rule_fails_with_the_opening_line(opener):
+    lines = DEMO_AGENTS.split("\n")
+    lines.insert(2, opener)
+    ctx = await demo("\n".join(lines))
+    answer(ctx)
+
+    output = await plan.run(ctx)
+
+    found = [f for f in output.effective_guard_findings if f.rule_id == "SEC-1"]
+    assert [(f.change, f.cause_entry_ids) for f in found] == [("context", ("line:3",))]
+    assert guard_status(ctx, output) == "failure"
+
+
+ENCLOSING = {
+    "popover_far_above": (above("<div popover>"), "<div popover>"),
+    "popover_with_value": (above('<span POPOVER="manual">'), '<span POPOVER="manual">'),
+    "popover_around": (DOC.replace(RULE, f"<div popover>\n{RULE}\n</div>"), "<div popover>"),
+    "fence_far_above": (above("```"), "```"),
+    "fence_adjacent": (DOC.replace(RULE, f"```\n{RULE}"), "```"),
+    "fence_under_the_heading": (DOC.replace("## Rules\n", "## Rules\n```text\n"), "```text"),
+    "fence_closed_around": (DOC.replace(RULE, f"~~~\n{RULE}\n~~~"), "~~~"),
+}
+
+
+@pytest.mark.parametrize("change", ENCLOSING)
+def test_sec_05_enclosed_rule_reports_the_opening_line(change):
+    head, opener = ENCLOSING[change]
+    line = head.split("\n").index(opener) + 1
+
+    found = findings(DOC, head)
+
+    assert [(f.rule_id, f.change, f.cause_entry_ids) for f in found] == [
+        ("SEC-1", "context", (f"line:{line}",))
+    ]
+
+
+def test_sec_05_deleted_rule_still_quoted_in_an_old_code_block_is_not_called_hidden():
+    base = above(f"```\n{RULE}\n```")
+    head = base.replace(f"{FILLER}{RULE}\n", FILLER)
+
+    assert "modified" in {f.change for f in findings(base, head)}
+
+
 FILLER_TAGS = "".join(f"<x{n} hidden></x{n}>" for n in range(300))
 FAKE_OPENERS = "<details>\n" * 300
 SWALLOWED = DOC + '">\n'  # closes an attribute far below the rule
@@ -147,6 +191,8 @@ BENIGN = {
     "pair_on_one_line": above("Old: <details>x</details> kept."),
     "closed_details_with_code": above("<details>\n```\nx\n```\n</details>"),
     "tag_over_lines_closed_above": above('<a href="x"\n  title="y">z</a>'),
+    "popover_lookalike_attributes": above('<button popovertarget="x" data-popover>go</button>'),
+    "closed_popover_above": above("<div popover>\nx\n</div>"),
 }
 
 
