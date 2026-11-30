@@ -49,6 +49,7 @@ class FakeForge:
         self.commits: dict[str, tuple[tuple[str, ...], str]] = {}
         self.prs: dict[str, str] = {}
         self.pr_head_repos: dict[str, str] = {}  # head -> repo, when not the target repo
+        self.pr_bases: dict[str, str] = {}  # head -> base branch of the pull request
         self.comments: dict[tuple[int, str], tuple[str, str]] = {}
         self.statuses: dict[tuple[str, str], tuple[str, str]] = {}
         self.written: dict[str, tuple[str, ...]] = {}  # commit sha -> paths it wrote
@@ -81,8 +82,8 @@ class FakeForge:
         changes = (ChangedFile(path=p, status="modified", previous_path=None) for p in paths)
         return tuple(changes), False
 
-    async def find_open_pr_by_head(self, repo: RepoRef, head_branch: str) -> str | None:
-        return self.prs.get(head_branch)
+    async def find_open_pr_by_head(self, repo: RepoRef, head_branch: str, base: str) -> str | None:
+        return self.prs.get(head_branch) if self.pr_bases.get(head_branch) == base else None
 
     async def find_open_prs_by_head_prefix(self, repo: RepoRef, prefix: str) -> tuple[str, ...]:
         return tuple(
@@ -131,7 +132,12 @@ class FakeForge:
     ) -> str:
         url = f"local://{repo.full_name}/pull/{100 + len(self.prs)}"
         args = {"head": head, "base": base, "title": title, "body": body}
-        await self._send("open_pull_request", args, lambda: self.prs.update({head: url}))
+
+        def apply() -> None:
+            self.prs[head] = url
+            self.pr_bases[head] = base
+
+        await self._send("open_pull_request", args, apply)
         return url
 
     async def upsert_comment(self, repo: RepoRef, pr_number: int, marker: str, body: str) -> str:
