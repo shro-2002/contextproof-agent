@@ -191,7 +191,7 @@ async def test_queued_job_runs_after_release(boot):
     runtime = boot()
     before = await enqueue(runtime)
     await runtime.killswitch.engage("stop", "operator")
-    during = await enqueue(runtime, head_sha=OTHER_SHA, pr_number=8)
+    during = await enqueue(runtime, pr_number=8)
     assert not await runtime.worker.run_once()
     assert await state_of(runtime, before) == await state_of(runtime, during) == RunState.QUEUED
 
