@@ -7,7 +7,6 @@ from collections.abc import Mapping, Sequence
 
 import pytest
 
-from contextproof_agent.analysis.claims import extract_claims
 from contextproof_agent.config import load_settings
 from contextproof_agent.domain.models import (
     ChangedFile,
@@ -30,6 +29,7 @@ from contextproof_agent.pipeline.repair import (
     exempt_guard_findings,
     find_verified_repairs,
 )
+from contextproof_agent.policy.repair_validator import claim_tokens
 from contextproof_agent.runtime.stages import RunContext
 from tests.helpers.builders import SECRET, make_snapshot, make_trigger
 from tests.helpers.fake_forge import FakeForge
@@ -127,8 +127,7 @@ def rows_of(ctx: RunContext, target: Entry) -> list[Evidence]:
 
 
 def tokens_of(ctx: RunContext, target: Entry) -> list:
-    names = {r.subject for r in rows_of(ctx, target) if r.kind == "DEPENDENCY_DECLARED"}
-    return extract_claims(target, names)
+    return claim_tokens(target, rows_of(ctx, target))
 
 
 def build(ctx: RunContext, target: Entry, stale: set[str] = frozenset()):
@@ -480,3 +479,16 @@ async def test_common_ways_of_writing_a_path_are_repaired(text):
     repair = build(ctx, entry(ctx, "scripts/test.sh"))
 
     assert repair.repaired == text.replace("scripts/test.sh", "tools/test.sh")
+
+
+@pytest.mark.parametrize("tool", ["yarn", "pnpm"])
+async def test_bare_script_rename_is_repaired(tool):
+    base = {
+        "AGENTS.md": f"- Run `{tool} lint:all` first.\n",
+        "package.json": '{"scripts": {"lint:all": "eslint ."}}',
+    }
+    ctx = await scenario(base, base | {"package.json": '{"scripts": {"lint": "eslint ."}}'})
+
+    repair = build(ctx, entry(ctx, "Run"))
+
+    assert repair.repaired == f"- Run `{tool} lint` first."

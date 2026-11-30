@@ -60,9 +60,10 @@ LINKS_AND_MARKUP = tuple(
 
 
 def claim_tokens(entry: Entry, rows: Sequence[Evidence]) -> list[ClaimTokenWithSpans]:
-    """The tokens EVIDENCE saw: dependency names are those it checked for this entry."""
+    """The tokens EVIDENCE saw: dependency and script names are those it checked here."""
     names = {r.subject for r in rows if r.kind == EvidenceKind.DEPENDENCY_DECLARED}
-    return extract_claims(entry, names)
+    scripts = {r.subject for r in rows if r.kind == EvidenceKind.SCRIPT_EXISTS}
+    return extract_claims(entry, names, scripts)
 
 
 def replaceable_token(
