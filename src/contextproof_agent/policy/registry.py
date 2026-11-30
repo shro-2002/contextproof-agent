@@ -67,8 +67,14 @@ def _matcher_errors(item: Mapping, where: str) -> list[str]:
         problem = "anchor must be a non-empty string"
     else:
         match = item["match"]
-        is_valid = _is_text(match) and MIN_MATCH_CHARS <= len(match) <= MAX_MATCH_CHARS
-        problem = f"match must be a string of {MIN_MATCH_CHARS} to {MAX_MATCH_CHARS} characters"
+        # The minimum counts what is matched: a near-blank phrase would match almost anything.
+        is_valid = (
+            _is_text(match)
+            and len(match) <= MAX_MATCH_CHARS
+            and len(normalise(match)) >= MIN_MATCH_CHARS
+        )
+        limits = f"{MIN_MATCH_CHARS} to {MAX_MATCH_CHARS}"
+        problem = f"match must be a string of {limits} characters, not counting extra whitespace"
     return [] if is_valid else [f"{where}: {problem}"]
 
 

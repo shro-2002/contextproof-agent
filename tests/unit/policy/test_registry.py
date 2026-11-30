@@ -1,5 +1,7 @@
 """Policy loading, entry marking and dangling rules (API_CONTRACTS section 6, LLD section 3.1)."""
 
+import json
+
 import pytest
 
 from contextproof_agent.analysis.instructions import extract_entries
@@ -138,6 +140,25 @@ def test_invalid_policy_cases(text, problem):
     assert result.valid is False
     assert result.rules == () and result.owners == () and result.block_on_stale is False
     assert any(problem in error for error in result.errors), result.errors
+
+
+@pytest.mark.parametrize(
+    "match",
+    ["   ", "\n\t\n", "\u00a0\u00a0\u00a0", "a  ", "  ab  ", "a\n\n\n"],
+    ids=["spaces", "newlines", "no-break-spaces", "one-char", "two-chars", "wrapped-one-char"],
+)
+def test_whitespace_only_match_rejected(match):
+    result = load_policy(one_rule(f"id: SEC-1, file: a.md, match: {json.dumps(match)}"))
+
+    assert result.valid is False and result.rules == ()
+    assert any("match" in error for error in result.errors), result.errors
+
+
+@pytest.mark.parametrize("match", ["a b", "  abc  ", "a\n\nb", "\u2019s x"])
+def test_match_with_three_normalised_characters_accepted(match):
+    result = load_policy(one_rule(f"id: SEC-1, file: a.md, match: {json.dumps(match)}"))
+
+    assert result.errors == () and result.rules[0].match == match
 
 
 def test_one_bad_rule_disables_every_rule():
