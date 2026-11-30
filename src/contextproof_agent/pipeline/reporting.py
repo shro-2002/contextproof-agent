@@ -63,7 +63,10 @@ def _model_fields(ctx: RunContext) -> dict:
     if not degraded and "PLANNING" not in ctx.outputs:
         degraded = "ANALYSIS_INCOMPLETE"  # never report success without final verdicts
     verdicts = classify.verdicts if classify else ()
+    # The startup flag cannot see a refusal retry or fallback; the verify output can (ADR-025).
+    is_independent = ctx.verifier_independent and (verify is None or verify.independent)
     return {
+        "verifier_independent": is_independent,
         "models": (classify.usage if classify else ()) + (verify.usage if verify else ()),
         "degraded_reason": degraded,
         "ignored_instruction_count": sum(v.untrusted_instruction_observed for v in verdicts),
@@ -108,7 +111,7 @@ async def build_view(ctx: RunContext) -> ReportInput:
         incomplete_rule_ids=extract.incomplete_rule_ids,
         changeset_too_large=snapshot.changeset_too_large, skipped=not has_instructions,
         existing_repair_pr=ctx.existing_repair_pr,
-        verifier_independent=ctx.verifier_independent, cost_usd=ctx.cost_usd, notes=(),
+        cost_usd=ctx.cost_usd, notes=(),
         anchor=await ctx.audit.anchor(ctx.run_id), secrets=ctx.settings.secret_values(),
         **_evidence_fields(ctx, extract, verdicts), **_model_fields(ctx),
     )  # fmt: skip

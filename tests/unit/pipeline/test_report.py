@@ -28,6 +28,7 @@ from contextproof_agent.pipeline.report import (
     compose_repair_pr,
     compose_statuses,
 )
+from contextproof_agent.security.outbound import code_span
 from tests.helpers.builders import make_trigger
 
 GOLDEN = Path(__file__).parent / "golden" / "comment.md"
@@ -371,6 +372,37 @@ def test_repaired_in_pr_not_counted_as_stale():
     assert "#### Repaired in this PR (verified from evidence)" in body
     assert body.count("- `AGENTS.md`:14") == 3
     assert "| Entry |" not in body
+
+
+def test_unconfirmed_entries_listed_not_counted():
+    hostile, path = "Ping @alice about #1 `now`", "a|b`/AGENTS.md"
+    downgraded = {
+        "label": Label.INSUFFICIENT_EVIDENCE, "source": "downgraded", "needs_human_review": False,
+    }  # fmt: skip
+    report = view(
+        entries=(entry(text=hostile, file=path), entry("ent_b", "Second entry.", 20)),
+        evidence=(evidence(subject="unconfirmed-subject"),),
+        verdicts=(
+            verdict(reason="VERIFIER_DISAGREED", **downgraded),
+            verdict(
+                "ent_b", reason="CITED_EVIDENCE_MISSING",
+                cited_evidence=("@bob invented",), **downgraded,
+            ),
+        ),
+        policy=policy(block_on_stale=True),
+    )  # fmt: skip
+
+    body = compose_comment(report)
+
+    assert statuses(report)[MEMORY] == ("success", "no stale entries")
+    section = body.split("#### Unconfirmed (not counted as findings)\n")[1].split("\n\n")[0]
+    assert section.splitlines() == [
+        f"- {code_span(path)}:14 {code_span(hostile)}: VERIFIER_DISAGREED",
+        "- `AGENTS.md`:20 `Second entry.`: CITED_EVIDENCE_MISSING",
+    ]
+    assert "| Entry |" not in body
+    assert "human review" not in body
+    assert "@bob" not in body
 
 
 def test_head_fact_missing_counts_as_finding():

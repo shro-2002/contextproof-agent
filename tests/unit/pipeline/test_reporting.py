@@ -20,8 +20,8 @@ from contextproof_agent.domain.models import (
     Verdict,
     VerifyStageOutput,
 )
-from contextproof_agent.pipeline import reporting
-from contextproof_agent.pipeline.report import compose_statuses
+from contextproof_agent.pipeline import reporting, verify
+from contextproof_agent.pipeline.report import compose_comment, compose_statuses
 from contextproof_agent.runtime.stages import RunContext
 from contextproof_agent.runtime.wiring import build_runtime
 from tests.helpers.builders import SECRET, make_snapshot
@@ -282,6 +282,41 @@ async def test_stage_derives_notes_without_rationale(runtime):
         f"existing repair PR: {PR_URL}",
     ):
         assert fragment in body
+
+
+class AnsweredByClassifier(ScriptedProvider):
+    """The verify call is answered by the classifier's model, as after a refusal retry."""
+
+    def __init__(self, model: str) -> None:
+        super().__init__()
+        self.model = model
+
+    async def verify(self, req, *, model: str, timeout_s: float):
+        return await super().verify(req, model=self.model, timeout_s=timeout_s)
+
+
+@pytest.mark.parametrize("is_retried", [True, False])
+async def test_comment_notes_verifier_not_independent_after_retry(runtime, is_retried):
+    flagged = Verdict(
+        entry_id="ent_a", label=Label.STALE_FACT, confidence=0.9, cited_evidence=(),
+        stale_tokens=(), rationale=None, untrusted_instruction_observed=False,
+    )  # fmt: skip
+    classified = ClassifyStageOutput(verdicts=(flagged,), usage=(), degraded_reason=None)
+    ctx = await context(runtime, full_outputs(CLASSIFYING=classified))
+    if is_retried:
+        ctx.verifier = AnsweredByClassifier(ctx.settings.classifier_model)
+    ctx.outputs["VERIFYING"] = await verify.run(ctx)  # the real WP-19 stage
+
+    view = await reporting.build_view(ctx)
+
+    assert ctx.verifier_independent  # the startup flag alone would miss the retry
+    assert ("verifier not independent" in compose_comment(view)) is is_retried
+
+
+async def test_comment_notes_verifier_not_independent_from_startup_flag(runtime):
+    _, _, body = await report(runtime, full_outputs(), verifier_independent=False)
+
+    assert "verifier not independent" in body
 
 
 async def test_loaded_secret_in_entry_is_redacted_not_blocked(runtime):

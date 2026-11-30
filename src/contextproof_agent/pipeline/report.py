@@ -56,6 +56,8 @@ REPAIR_TABLE_BUDGET = 60_000
 FINDING_LABELS = frozenset({Label.STALE_FACT, Label.SUPERSEDED_DECISION})
 TABLE_LABELS = FINDING_LABELS | {Label.POLICY_CONFLICT}
 EDITED_CODES = frozenset({"REPAIRED_IN_PR", "EDITED_IN_PR", "HEAD_FACT_MISSING"})
+# Downgraded verdicts: listed for the reader, never findings.
+UNCONFIRMED_CODES = frozenset({"VERIFIER_DISAGREED", "CITED_EVIDENCE_MISSING"})
 DEGRADED_CODES = ("BUDGET_EXCEEDED", "MODEL_REFUSED", "MODEL_UNAVAILABLE", "SCHEMA_INVALID")
 COMPLETED = frozenset({"executed", "executed_before_cancel", "skipped_duplicate"})
 
@@ -343,7 +345,8 @@ def _table(view: ReportInput) -> str:
         f"| {_quote(view, v.entry_id)} | {_where(view, v.entry_id)} | {v.label} "
         f"| {_cited(view, v)} | {_action(view, v)} |"
         for v in view.verdicts
-        if v.reason_code not in EDITED_CODES and (v.label in TABLE_LABELS or v.needs_human_review)
+        if v.reason_code not in EDITED_CODES | UNCONFIRMED_CODES
+        and (v.label in TABLE_LABELS or v.needs_human_review)
     )
     header = "| Entry | File:line | Verdict | Evidence | Action |\n|---|---|---|---|---|\n"
     body = _fit(rows, TABLE_BUDGET)
@@ -381,6 +384,13 @@ def _changed_line(view: ReportInput, verdict: FinalVerdict) -> str:
     if verdict.reason_code == "HEAD_FACT_MISSING":
         line += f", needs human review: {_cited(view, verdict)}"
     return line
+
+
+def _unconfirmed_lines(view: ReportInput) -> Iterator[str]:
+    for verdict in view.verdicts:
+        if verdict.reason_code in UNCONFIRMED_CODES:
+            where, quote = _where(view, verdict.entry_id), _quote(view, verdict.entry_id)
+            yield f"- {where} {quote}: {verdict.reason_code}"
 
 
 def _protected_line(view: ReportInput, entry: Entry) -> str:
@@ -474,6 +484,7 @@ def compose_comment(ctx_view: ReportInput) -> str:
     sections = [
         f"{SUMMARY_MARKER}\n{title}\n{_headline(ctx_view)}",
         _table(ctx_view),
+        _section("Unconfirmed (not counted as findings)", _unconfirmed_lines(ctx_view)),
         _section("Policy guard", _policy_lines(ctx_view)),
         *_edited_sections(ctx_view),
         _section("Notes", (f"- {note}" for note in notes)),
