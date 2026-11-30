@@ -33,20 +33,8 @@ COMMAND_WORDS = frozenset({
 })  # fmt: skip
 RUN_TOOLS = frozenset({"npm", "pnpm", "yarn", "bun"})  # `<tool> run X` names a script
 NPM_SHORTCUTS = frozenset({"test", "start"})  # npm runs these scripts without `run`
-PNPM_SUBCOMMANDS = (
-    "add i install remove rm un uninstall update up upgrade exec dlx create init why list ls "
-    "outdated audit store publish pack link unlink import rebuild prune fetch patch setup env "
-    "config root bin server licenses deploy dedupe approve-builds"
-)
-YARN_SUBCOMMANDS = (
-    "add install remove upgrade up dlx create workspace workspaces why info init global cache "
-    "config set plugin exec node bin version pack publish login logout link unlink npm"
-)
-# `<tool> X` names a script unless X is one of the tool's own subcommands (LLD section 5.1).
-BUILTIN_SUBCOMMANDS = {
-    "pnpm": frozenset(PNPM_SUBCOMMANDS.split()),
-    "yarn": frozenset(YARN_SUBCOMMANDS.split()),
-}
+# `<tool> X` also runs binaries, so X is a script only if a package.json has that key.
+BARE_SCRIPT_TOOLS = frozenset({"pnpm", "yarn"})
 SCRIPT_NAME = re.compile(r"(?!-)[\w:./@+-]+")
 COMMAND_TERMINATORS = ";&|)"
 
@@ -73,7 +61,9 @@ def _is_within(ranges: list[Span], start: int, end: int) -> bool:
 
 
 def _is_bare_path(value: str) -> bool:
-    """Outside code, prose such as `and/or` must not read as a path."""
+    """Outside code, neither `Node.js` nor `and/or` may read as a path."""
+    if "/" not in value:
+        return False
     return value.endswith("/") or value.startswith(".") or bool(KNOWN_FILE_END.search(value))
 
 
@@ -156,21 +146,21 @@ def _commands(entry: Entry) -> Iterator[Span]:
             yield start, end
 
 
-def _script_position(tool: str, second: str) -> int | None:
+def _script_position(tool: str, second: str, script_names: Collection[str]) -> int | None:
     """Which word of a command is a package.json script name, if any."""
     if second == "run":
         return 2 if tool in RUN_TOOLS else None
     if tool == "npm":
         return 1 if second in NPM_SHORTCUTS else None
-    builtins = BUILTIN_SUBCOMMANDS.get(tool)
-    return 1 if builtins is not None and second not in builtins else None
+    return 1 if tool in BARE_SCRIPT_TOOLS and second in script_names else None
 
 
-def _script(command: str, offset: int) -> Found:
+def _script(command: str, offset: int, script_names: Collection[str]) -> Found:
     words = list(WORD_RUN.finditer(command))[:3]
     if len(words) < 2:
         return
-    position = _script_position(words[0][0], words[1][0].rstrip(COMMAND_TERMINATORS))
+    second = words[1][0].rstrip(COMMAND_TERMINATORS)
+    position = _script_position(words[0][0], second, script_names)
     if position is None or position >= len(words):
         return
     value = words[position][0].rstrip(COMMAND_TERMINATORS)
@@ -179,11 +169,11 @@ def _script(command: str, offset: int) -> Found:
         yield "script", value, (start, start + len(value))
 
 
-def _commands_and_scripts(entry: Entry) -> Found:
+def _commands_and_scripts(entry: Entry, script_names: Collection[str]) -> Found:
     for start, end in _commands(entry):
         value = entry.text[start:end][:MAX_COMMAND_CHARS]
         yield "command", value, (start, start + len(value))
-        yield from _script(entry.text[start:end], start)
+        yield from _script(entry.text[start:end], start, script_names)
 
 
 def _versions(text: str) -> Found:
@@ -200,14 +190,17 @@ def _dependencies(entry: Entry, names: Collection[str]) -> Found:
             yield "dependency", entry.text[start:end], (start, end)
 
 
-def extract_claims(entry: Entry, manifest_names: Collection[str] = ()) -> list[ClaimTokenWithSpans]:
+def extract_claims(
+    entry: Entry, manifest_names: Collection[str] = (), script_names: Collection[str] = ()
+) -> list[ClaimTokenWithSpans]:
     """At most 12 tokens, by kind then position, one per `(kind, value)` with all its spans.
 
-    `dependency` tokens need the package.json dependency names of either version.
+    `dependency` tokens and the `script` of a bare `pnpm X` or `yarn X` are lookups: pass
+    the package.json dependency names and script keys of either version.
     """
     found = (
         *_paths(entry),
-        *_commands_and_scripts(entry),
+        *_commands_and_scripts(entry, script_names),
         *_versions(entry.text),
         *_dependencies(entry, manifest_names),
     )

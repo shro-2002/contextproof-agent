@@ -14,12 +14,14 @@ def entry_of(text: str, path: str = "AGENTS.md") -> Entry:
     return entry
 
 
-def claims(text: str, names: tuple[str, ...] = ()) -> list[tuple[str, str]]:
-    return [(token.kind, token.value) for token in extract_claims(entry_of(text), names)]
+def claims(
+    text: str, names: tuple[str, ...] = (), scripts: tuple[str, ...] = ()
+) -> list[tuple[str, str]]:
+    return [(token.kind, token.value) for token in extract_claims(entry_of(text), names, scripts)]
 
 
-def values(text: str, kind: str) -> list[str]:
-    return [value for found, value in claims(text) if found == kind]
+def values(text: str, kind: str, scripts: tuple[str, ...] = ()) -> list[str]:
+    return [value for found, value in claims(text, scripts=scripts) if found == kind]
 
 
 def test_claims_command_script_path():
@@ -37,7 +39,7 @@ def test_claims_command_script_path():
     [
         ("See docs/guide.md.", ["docs/guide.md"]),
         ("Edit `src/api/` by hand", ["src/api/"]),
-        ("Read README.md, then ./scripts/run.sh:", ["README.md", "./scripts/run.sh"]),
+        ("Read `README.md`, then ./scripts/run.sh:", ["README.md", "./scripts/run.sh"]),
         ("Config lives in `.eslintrc.json`", [".eslintrc.json"]),
         ("Look at (../shared/a.py)", ["../shared/a.py"]),
         ("`scripts/test.sh` then scripts/test.sh", ["scripts/test.sh"]),
@@ -64,9 +66,7 @@ def test_url_not_path(text):
     ("command", "script"),
     [
         ("npm run build", "build"),
-        ("pnpm lint", "lint"),
         ("pnpm run lint", "lint"),
-        ("yarn typecheck", "typecheck"),
         ("yarn run typecheck", "typecheck"),
         ("bun run e2e", "e2e"),
         ("npm run test -- --watch", "test"),
@@ -89,30 +89,47 @@ def test_no_script_outside_package_json_forms(command):
     assert [value for kind, value in found if kind == "script"] == []
 
 
-PNPM_BUILTINS = (
-    "add i install remove rm un uninstall update up upgrade exec dlx create init why list ls "
-    "outdated audit store publish pack link unlink import rebuild prune fetch patch setup env "
-    "config root bin server licenses deploy dedupe approve-builds"
-)
-YARN_BUILTINS = (
-    "add install remove upgrade up dlx create workspace workspaces why info init global cache "
-    "config set plugin exec node bin version pack publish login logout link unlink npm"
-)
-
-
 def test_pnpm_yarn_builtin_subcommands_not_scripts():
-    builtins = [f"pnpm {word}" for word in PNPM_BUILTINS.split()]
-    builtins += [f"yarn {word}" for word in YARN_BUILTINS.split()]
-    for command in [*builtins, "yarn add x", "pnpm install --frozen-lockfile", "pnpm", "yarn"]:
-        assert values(f"Run `{command}` first", "script") == [], command
+    keys = ("test", "lint")
+    for command in ["pnpm install", "pnpm i", "yarn add x", "yarn why x", "pnpm", "yarn"]:
+        assert values(f"Run `{command}` first", "script", keys) == [], command
 
-    assert values("Run `pnpm test`", "script") == ["test"]
-    assert values("Run `yarn lint`", "script") == ["lint"]
-    # After `run` the word is a script name, whatever it is called.
-    assert values("Run `pnpm run deploy` and `yarn run version`", "script") == [
-        "deploy",
-        "version",
-    ]
+    assert values("Run `pnpm test`", "script", keys) == ["test"]
+    assert values("Run `yarn lint`", "script", keys) == ["lint"]
+
+
+@pytest.mark.parametrize(
+    "command", ["pnpm vitest", "yarn jest --watch", "pnpm eslint .", "pnpm --filter web test"]
+)
+def test_pnpm_yarn_binary_not_script(command):
+    found = claims(f"Run `{command}` first", scripts=("test", "lint"))
+
+    assert ("command", command) in found
+    assert [value for kind, value in found if kind == "script"] == []
+    assert values(f"Run `{command}` first", "script") == []
+
+
+def test_bare_pnpm_yarn_script_is_a_lookup_and_run_is_not():
+    # A package.json key counts, whatever the tool would do with the word.
+    assert values("Run `pnpm install`", "script", ("install",)) == ["install"]
+    assert values("Run `yarn lint:fix;`", "script", ("lint:fix",)) == ["lint:fix"]
+    assert values("Run `pnpm lint`", "script") == []
+    commands = "`npm run a`, `pnpm run b`, `yarn run c`, `bun run d`"
+    assert values(commands, "script") == ["a", "b", "c", "d"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Written for Node.js developers",
+        "Read README.md and package.json first",
+        "The .eslintrc.json file is strict",
+    ],
+)
+def test_bare_filename_in_prose_not_path(text):
+    assert values(text, "path") == []
+    assert values("Read `README.md`", "path") == ["README.md"]
+    assert values("```sh\ncat package.json\n```", "path") == ["package.json"]
 
 
 @pytest.mark.parametrize(

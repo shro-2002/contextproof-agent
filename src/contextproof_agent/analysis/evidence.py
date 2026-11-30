@@ -98,8 +98,13 @@ class _Version:
             for name in _section(manifest, section)
         )
 
+    @cached_property
+    def script_names(self) -> frozenset[str]:
+        """Read only after every manifest is loaded."""
+        return frozenset(name for path in self.manifests for name in self.scripts(path))
+
     def script_state(self, name: str) -> str:
-        if any(name in self.scripts(path) for path in self.manifests):
+        if name in self.script_names:
             return DEFINED
         return NOT_READ if self.is_partial else UNDEFINED
 
@@ -357,7 +362,10 @@ class _Checks:
 async def _run_checks(checks: _Checks, entries: Sequence[Entry]) -> list[Evidence]:
     """Rows with ids in (entry, token, kind) order."""
     names = checks.base.dependency_names | checks.head.dependency_names
-    claims = await asyncio.to_thread(lambda: [extract_claims(entry, names) for entry in entries])
+    scripts = checks.base.script_names | checks.head.script_names
+    claims = await asyncio.to_thread(
+        lambda: [extract_claims(entry, names, scripts) for entry in entries]
+    )
     found: list[tuple[str, str, _Row]] = []
     for entry, tokens in zip(entries, claims, strict=True):
         for token in tokens:

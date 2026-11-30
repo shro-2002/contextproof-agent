@@ -309,6 +309,18 @@ async def test_many_renamed_scripts_are_matched_in_linear_time():
     assert time.monotonic() - started < 10
 
 
+@pytest.mark.parametrize("tool", ["pnpm", "yarn"])
+async def test_bare_script_command_is_looked_up_at_both_versions(tool):
+    base = {"package.json": package({"lint": "eslint ."})}
+    head = {"package.json": package({"check": "eslint ."})}
+    text = f"Run `{tool} lint`, then `{tool} vitest` and `{tool} check`"
+
+    bundle = await collect(text, base, head)
+
+    assert [row.subject for row in rows(bundle, "SCRIPT_EXISTS")] == ["lint", "check"]
+    assert replacements(bundle) == {"lint": "check"}
+
+
 async def test_workspace_scripts_are_found():
     root = package(workspaces=["packages/*"])
     files = {"package.json": root, "packages/web/package.json": package({"e2e": "playwright"})}
