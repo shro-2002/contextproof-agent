@@ -45,6 +45,12 @@ OPEN_PR = (
     "SELECT pr_number FROM local_pull_requests"
     " WHERE repo = ? AND head = ? AND state = 'open' ORDER BY pr_number"
 )
+# Reconciliation must never adopt a pull request somebody else opened.
+OPEN_AGENT_PR = (
+    "SELECT pr_number FROM local_pull_requests"
+    " WHERE repo = ? AND head = ? AND state = 'open' AND opened_by = 'agent'"
+    " ORDER BY pr_number"
+)
 OPEN_HEADS = (
     "SELECT head, pr_number FROM local_pull_requests"
     " WHERE repo = ? AND state = 'open' ORDER BY pr_number"
@@ -291,7 +297,7 @@ class LocalForge:
         return sha
 
     async def find_open_pr_by_head(self, repo: RepoRef, head_branch: str) -> str | None:
-        row = await self._row(OPEN_PR, repo.full_name, head_branch)
+        row = await self._row(OPEN_AGENT_PR, repo.full_name, head_branch)
         return self._url(repo, row["pr_number"]) if row else None
 
     async def find_open_prs_by_head_prefix(self, repo: RepoRef, prefix: str) -> tuple[str, ...]:

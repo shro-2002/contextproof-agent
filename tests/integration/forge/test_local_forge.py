@@ -263,6 +263,27 @@ async def test_pull_requests_comments_and_statuses(db, repo):
         await forge.get_pr_head_sha(REPO, number + 1)
 
 
+async def test_local_find_open_pr_by_head_agent_only(db, repo):
+    forge = forge_for(db, repo)
+    insert = (
+        "INSERT INTO local_pull_requests (repo, head, base, title, body, opened_by, created_at)"
+        " VALUES (?, ?, 'main', 't', '', ?, 'now') RETURNING pr_number"
+    )
+
+    async def record(opened_by: str) -> int:
+        values = (REPO.full_name, BRANCH, opened_by)
+        row = await db.write(lambda conn: conn.execute(insert, values).fetchone())
+        return row["pr_number"]
+
+    await record("human")
+    assert await forge.find_open_pr_by_head(REPO, BRANCH) is None
+
+    number = await record("agent")
+    assert (
+        await forge.find_open_pr_by_head(REPO, BRANCH) == f"local://local/demo-repo/pull/{number}"
+    )
+
+
 async def test_find_open_prs_by_head_prefix(db, repo):
     forge = forge_for(db, repo)
     prefix = "contextproof/repair/pr-1-"
